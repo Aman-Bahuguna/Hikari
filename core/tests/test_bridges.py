@@ -638,6 +638,7 @@ def test_load_packs_skips_broken(tmp_path):
 def test_real_character_packs_load():
     packs = load_packs()
     assert "reze" in packs and packs["reze"].persona
+    assert packs["reze"].voice == {"engine": "hima", "voiceId": "Meera"}
 
 
 def wa_text(text: str, msg_id: str) -> bytes:
@@ -673,6 +674,59 @@ async def test_persona_lists_and_switches(core, tmp_path):
     assert "online" in status and "Makima" in status
     # her next turn uses the new persona (the echo LLM repeats the English reminder a Hinglish character gets)
     assert reply.startswith("hi") and "Control." in llm.calls[-1][0]["content"]
+
+
+async def test_persona_forwards_pack_voice(core, tmp_path):
+    url, _, hub = core
+
+    class RecordingTTS(MockTTS):
+        def __init__(self) -> None:
+            super().__init__()
+            self.voices: list[str | None] = []
+
+        def synthesize(self, text: str, language: str, voice: str | None = None):
+            self.voices.append(voice)
+            return super().synthesize(text, language, voice)
+
+    tts = RecordingTTS()
+    hub.engines.tts = tts
+
+    voiced = tmp_path / "voiced"
+    voiced.mkdir()
+    (voiced / "character.json").write_text(
+        json.dumps(
+            {
+                "id": "voiced",
+                "displayName": "Voiced",
+                "persona": "persona.md",
+                "voice": {"engine": "kokoro", "voiceId": "af_heart"},
+            }
+        )
+    )
+    (voiced / "persona.md").write_text("# Voiced")
+
+    silent = tmp_path / "silent"
+    silent.mkdir()
+    (silent / "character.json").write_text(
+        json.dumps({"id": "silent", "displayName": "Silent", "persona": "p.md", "voice": "not-an-object"})
+    )
+    (silent / "p.md").write_text("# Silent")
+
+    packs = load_packs(tmp_path)
+    assert packs["voiced"].voice == {"engine": "kokoro", "voiceId": "af_heart"}
+    assert packs["silent"].voice is None
+
+    api = FakeAPI()
+    ch = whatsapp(api, url, packs=lambda: load_packs(tmp_path))
+    for i, text in enumerate(("/persona voiced", "echo: hello", "/persona silent", "echo: hello again")):
+        body = wa_text(text, f"wamid.pv{i}")
+        await post_webhook(ch, body, sign(body))
+
+    assert hub.character.id == "silent" and hub.character.voice_id is None
+    assert "af_heart" in tts.voices
+    first_none = tts.voices.index(None)
+    assert all(v == "af_heart" for v in tts.voices[:first_none])
+    assert all(v is None for v in tts.voices[first_none:])
 
 
 async def test_voice_command_overrides_per_chat(core):

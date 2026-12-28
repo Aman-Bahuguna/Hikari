@@ -41,6 +41,7 @@ class Pack:
     display_name: str
     persona: str
     default_language: str | None
+    voice: dict | None = None
 
 
 def characters_dir() -> Path:
@@ -57,7 +58,14 @@ def load_packs(root: Path | None = None) -> dict[str, Pack]:
             pid = str(d.get("id") or manifest.parent.name)
             persona_file = manifest.parent / str(d.get("persona") or "persona.md")
             persona = persona_file.read_text(encoding="utf-8") if persona_file.is_file() else ""
-            packs[pid] = Pack(pid, str(d.get("displayName") or pid), persona, d.get("defaultLanguage"))
+            voice = d.get("voice")
+            packs[pid] = Pack(
+                pid,
+                str(d.get("displayName") or pid),
+                persona,
+                d.get("defaultLanguage"),
+                voice if isinstance(voice, dict) else None,
+            )
         except (OSError, ValueError) as e:
             log.warning("skipping character pack %s: %s", manifest.parent.name, e)
     return packs
