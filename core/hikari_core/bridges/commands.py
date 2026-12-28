@@ -13,6 +13,10 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
+from pydantic import ValidationError
+
+from ..protocol import Voice
+
 log = logging.getLogger("hikari.bridge")
 
 DEFAULT_CHARACTERS_DIR = Path(__file__).resolve().parents[3] / "characters"
@@ -41,10 +45,20 @@ class Pack:
     display_name: str
     persona: str
     default_language: str | None
+    voice: dict | None = None
 
 
 def characters_dir() -> Path:
     return Path(os.environ.get("HIKARI_CHARACTERS_DIR") or DEFAULT_CHARACTERS_DIR)
+
+
+def _parse_voice(raw: object) -> dict[str, str] | None:
+    if not isinstance(raw, dict):
+        return None
+    try:
+        return Voice.model_validate(raw).model_dump(exclude_none=True) or None
+    except ValidationError:
+        return None
 
 
 def load_packs(root: Path | None = None) -> dict[str, Pack]:
@@ -57,7 +71,13 @@ def load_packs(root: Path | None = None) -> dict[str, Pack]:
             pid = str(d.get("id") or manifest.parent.name)
             persona_file = manifest.parent / str(d.get("persona") or "persona.md")
             persona = persona_file.read_text(encoding="utf-8") if persona_file.is_file() else ""
-            packs[pid] = Pack(pid, str(d.get("displayName") or pid), persona, d.get("defaultLanguage"))
+            packs[pid] = Pack(
+                pid,
+                str(d.get("displayName") or pid),
+                persona,
+                d.get("defaultLanguage"),
+                _parse_voice(d.get("voice")),
+            )
         except (OSError, ValueError) as e:
             log.warning("skipping character pack %s: %s", manifest.parent.name, e)
     return packs
