@@ -712,16 +712,34 @@ async def test_persona_forwards_pack_voice(core, tmp_path):
     )
     (silent / "p.md").write_text("# Silent")
 
+    malformed = tmp_path / "malformed"
+    malformed.mkdir()
+    (malformed / "character.json").write_text(
+        json.dumps(
+            {
+                "id": "malformed",
+                "displayName": "Malformed",
+                "persona": "p.md",
+                "voice": {"engine": "kokoro", "voiceId": 123},
+            }
+        )
+    )
+    (malformed / "p.md").write_text("# Malformed")
+
     packs = load_packs(tmp_path)
     assert packs["voiced"].voice == {"engine": "kokoro", "voiceId": "af_heart"}
     assert packs["silent"].voice is None
+    assert packs["malformed"].voice is None
 
     api = FakeAPI()
     ch = whatsapp(api, url, packs=lambda: load_packs(tmp_path))
-    for i, text in enumerate(("/persona voiced", "echo: hello", "/persona silent", "echo: hello again")):
+    for i, text in enumerate(
+        ("/persona voiced", "echo: hello", "/persona malformed", "echo: still works", "/persona silent")
+    ):
         body = wa_text(text, f"wamid.pv{i}")
         await post_webhook(ch, body, sign(body))
 
+    assert "Switched to Malformed." in sent_texts(api)
     assert hub.character.id == "silent" and hub.character.voice_id is None
     assert "af_heart" in tts.voices
     first_none = tts.voices.index(None)
