@@ -307,6 +307,94 @@ def test_a_new_turn_cancels_extraction_and_keeps_the_exchanges():
     assert written == 0  # nothing half-written
 
 
+def _pairs(n: int) -> list[dict[str, str]]:
+    out = []
+    for i in range(n):
+        out.append({"role": "user", "content": f"user-{i}"})
+        out.append({"role": "assistant", "content": f"assistant-{i}"})
+    return out
+
+
+def test_idle_extraction_processes_all_pending_oldest_first_in_batches(monkeypatch):
+    import hikari_core.server as server
+
+    _, llm, hub = make(memory_idle_s=0)
+    hub.memory_pending["hikari"] = ("Hikari", _pairs(10))
+    seen: list[list[str]] = []
+
+    async def fake_extract(_llm, _store, _char_id, _name, batch):
+        seen.append([m["content"] for m in batch])
+        return []
+
+    monkeypatch.setattr(server, "extract", fake_extract)
+    asyncio.run(hub.memory_when_idle())
+    assert seen == [
+        [m["content"] for m in _pairs(6)],
+        [m["content"] for m in _pairs(10)[12:]],
+    ]
+    assert not hub.memory_pending and llm.primed == 1
+
+
+def test_idle_extraction_keeps_remaining_batches_when_interrupted(monkeypatch):
+    import hikari_core.server as server
+
+    _, llm, hub = make(memory_idle_s=0)
+    hub.memory_pending["hikari"] = ("Hikari", _pairs(10))
+    seen: list[list[str]] = []
+
+    async def fake_extract(_llm, _store, _char_id, _name, batch):
+        seen.append([m["content"] for m in batch])
+        if len(seen) == 2:
+            raise asyncio.CancelledError
+        return []
+
+    monkeypatch.setattr(server, "extract", fake_extract)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(hub.memory_when_idle())
+    assert [m["content"] for m in hub.memory_pending["hikari"][1]] == [m["content"] for m in _pairs(10)[12:]]
+    assert llm.primed == 0
+
+
+def test_idle_extraction_keeps_failed_batch_without_reextracting_done_ones(monkeypatch):
+    import hikari_core.server as server
+
+    _, llm, hub = make(memory_idle_s=0)
+    hub.memory_pending["hikari"] = ("Hikari", _pairs(10))
+    seen: list[int] = []
+
+    async def fake_extract(_llm, _store, _char_id, _name, batch):
+        seen.append(len(batch))
+        if len(seen) == 2:
+            raise RuntimeError("boom")
+        return []
+
+    monkeypatch.setattr(server, "extract", fake_extract)
+    asyncio.run(hub.memory_when_idle())
+    assert seen == [12, 8]
+    assert [m["content"] for m in hub.memory_pending["hikari"][1]] == [m["content"] for m in _pairs(10)[12:]]
+    assert llm.primed == 1
+
+
+def test_idle_extraction_does_not_split_user_assistant_pair(monkeypatch):
+    import hikari_core.server as server
+
+    _, _, hub = make(memory_idle_s=0)
+    messages = [{"role": "user", "content": "lone-0"}, *_pairs(7)]
+    hub.memory_pending["hikari"] = ("Hikari", list(messages))
+    seen: list[list[str]] = []
+
+    async def fake_extract(_llm, _store, _char_id, _name, batch):
+        seen.append([m["content"] for m in batch])
+        return []
+
+    monkeypatch.setattr(server, "extract", fake_extract)
+    asyncio.run(hub.memory_when_idle())
+    assert [len(b) for b in seen] == [11, 4]
+    assert seen[0] + seen[1] == [m["content"] for m in messages]
+    assert seen[0][-1] == "assistant-4" and seen[1][0] == "user-5"
+    assert not hub.memory_pending
+
+
 def test_memory_off_means_no_recall_and_no_pending():
     client, llm, hub = make(memory=False)
     with client, client.websocket_connect("/ws") as ws:
