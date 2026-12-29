@@ -67,7 +67,8 @@ def build_prompt(
     who = {"user": "User", "assistant": name}
     conversation = "\n".join(f"{who.get(m['role'], m['role'])}: {m['content']}" for m in exchanges)
     known = "\n".join(f"{mid}: {text}" for mid, text in existing) or "(none)"
-    today = (now or datetime.now()).strftime("%A %-d %B %Y")
+    dt = now or datetime.now()
+    today = f"{dt:%A} {dt.day} {dt:%B %Y}"
     names = " and ".join(f'"{n}"' for n in her_names(name))
     name_rule = f"{names} are {name}'s names, never the user's: a user saying \"Hi {name}\" is greeting her."
     return PROMPT.format(name=name, existing=known, conversation=conversation, today=today, name_rule=name_rule)
