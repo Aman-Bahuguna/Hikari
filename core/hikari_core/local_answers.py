@@ -63,6 +63,9 @@ def answer(
     check = standalone(f"{text[: found.timer_span[0]]} {text[found.timer_span[1] :]}") if found.timer_span else s
     if not s or re.search(r"\b(?:and|then|also|aur|but|or|instead|don't|never)\b|[;?!]| और | मत ", check):
         return None
+    if found.calls and len(found.calls) == 1 and (subj := found.calls[0].args.get("label")):
+        if re.search(r"\b(?:and|then|also|aur|but|or|instead|don't|never)\b|[;?!]| और | मत ", subj.lower()):
+            return None
     if re.search(r"[;?!]|\b(?:don't|never)\b| मत ", s):
         return None
     hindi = language == "hi" or (language == "hinglish" and has_devanagari(text))

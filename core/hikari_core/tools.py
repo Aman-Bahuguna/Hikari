@@ -601,13 +601,22 @@ def _read_duration(tokens: list[_Tok], i: int) -> tuple[int, int, bool] | None:
     return int(round(min(total, 1e12))), cur, duplicate
 
 
+def _starts_new_timer(tokens: list[_Tok], idx: int) -> bool:
+    """True when `tokens[idx]` begins a separate timer/reminder request (`timer for`, `remind me in`)."""
+    w = tokens[idx].low
+    n = len(tokens)
+    return (w in ("timer", "alarm") and idx + 1 < n and tokens[idx + 1].low in ("for", "of", "in", "on")) or (
+        w == "remind" and idx + 2 < n and tokens[idx + 1].low == "me" and tokens[idx + 2].low in ("in", "after")
+    )
+
+
 def _has_duration_clue(tokens: list[_Tok]) -> bool:
     for idx, t in enumerate(tokens):
         if t.kind in ("num", "frac", "clock") or t.low in _VAGUE_DURATION_WORDS:
             return True
         if _read_unit(tokens, idx, after_digit=idx > 0 and tokens[idx - 1].kind == "num") is not None:
             return True
-        if _read_simple_base_number(tokens, idx) is not None or _read_word_fraction(tokens, idx) is not None:
+        if t.low not in ("a", "an") and _read_quantity(tokens, idx) is not None:
             return True
     return False
 
@@ -638,27 +647,33 @@ def _tail_has_unparsed_duration(tokens: list[_Tok], i: int) -> bool:
             return False
         if tokens[after].low in _CONNECTORS:
             return _tail_has_unparsed_duration(tokens, after)
-        if tokens[after].low in _NEW_ACTION_VERBS or tokens[after].low in (
-            "i",
-            "it",
-            "we",
-            "you",
-            "he",
-            "she",
-            "they",
-            "that",
-            "this",
-            "there",
-            "so",
-            "because",
-            "while",
+        if (
+            tokens[after].low in _NEW_ACTION_VERBS
+            or _starts_new_timer(tokens, after)
+            or tokens[after].low
+            in (
+                "i",
+                "it",
+                "we",
+                "you",
+                "he",
+                "she",
+                "they",
+                "that",
+                "this",
+                "there",
+                "so",
+                "because",
+                "while",
+            )
         ):
             return False
         if tokens[after].kind in ("num", "frac", "clock"):
             return True
         clause = []
-        for t in tokens[after:]:
-            if t.low in (".", "!", "?", ";", "।") or t.low in _NEW_ACTION_VERBS:
+        for idx in range(after, n):
+            t = tokens[idx]
+            if t.low in (".", "!", "?", ";", "।") or t.low in _NEW_ACTION_VERBS or _starts_new_timer(tokens, idx):
                 break
             clause.append(t)
         return _has_duration_clue(clause)
@@ -667,11 +682,12 @@ def _tail_has_unparsed_duration(tokens: list[_Tok], i: int) -> bool:
         after = i + 1
         if after >= n:
             return True  # trailing "and" with missing second part
-        if tokens[after].low in _NEW_ACTION_VERBS:
+        if tokens[after].low in _NEW_ACTION_VERBS or _starts_new_timer(tokens, after):
             return False  # e.g. "set a timer for 5 minutes and open VS Code"
         clause = []
-        for t in tokens[after:]:
-            if t.low in (".", "!", "?", ";", "।") or t.low in _NEW_ACTION_VERBS:
+        for idx in range(after, n):
+            t = tokens[idx]
+            if t.low in (".", "!", "?", ";", "।") or t.low in _NEW_ACTION_VERBS or _starts_new_timer(tokens, idx):
                 break
             clause.append(t)
         return True if not clause or _has_duration_clue(clause) else False
@@ -762,9 +778,21 @@ def _prefix_has_unparsed_duration(tokens: list[_Tok], dur_start: int) -> tuple[b
             return True, clause_start
 
     # If a timer-setting verb ("set", "start", "put on", "give me") appears in `before`, allow ordinary modifiers
-    # ("the", "my", "quick", "pomodoro") while rejecting unparsed number/unit tokens.
+    # ("the", "my", "quick", "pomodoro") while rejecting unparsed number/unit tokens anywhere after the verb.
     verb_pos = next((i for i in range(len(before) - 1, -1, -1) if before[i].low in _TIMER_VERBS), None)
     if verb_pos is not None:
+        for offset in range(verb_pos + 1, len(before)):
+            tok = before[offset]
+            if tok.low in ("a", "an", "ek", "एक"):
+                continue
+            tok_idx = clause_start + offset
+            if (
+                _looks_like_unparsed_number(tok)
+                or tok.low in _DIGIT_ONLY_UNITS
+                or _read_unit(tokens, tok_idx, after_digit=tok_idx > 0 and tokens[tok_idx - 1].kind == "num")
+                is not None
+            ):
+                return True, clause_start + verb_pos
         return False, clause_start + verb_pos
 
     # No verb before `<DURATION> timer`: allow only polite/conversational lead words, not stray garbled words.
@@ -773,12 +801,21 @@ def _prefix_has_unparsed_duration(tokens: list[_Tok], dur_start: int) -> tuple[b
     return False, clause_start
 
 
-def _extract_what(text: str, tokens: list[_Tok], i: int) -> str | None:
+def _extract_what_span(text: str, tokens: list[_Tok], i: int) -> tuple[str, int] | None:
     if i + 1 < len(tokens) and tokens[i].low == "to":
-        raw = text[tokens[i + 1].start :]
+        start = tokens[i + 1].start
+        raw = text[start:]
         m = re.match(r"([^.!?।]{1,60})", raw)
-        return m.group(1).strip() if m else None
+        if m:
+            what = m.group(1).strip()
+            if what:
+                return what, start + m.end()
     return None
+
+
+def _extract_what(text: str, tokens: list[_Tok], i: int) -> str | None:
+    hit = _extract_what_span(text, tokens, i)
+    return hit[0] if hit else None
 
 
 def _match_prefix_triggers(tokens: list[_Tok]) -> list[tuple[int, int, bool, bool]]:
@@ -862,15 +899,16 @@ def _index_durations(tokens: list[_Tok]) -> tuple[dict[int, tuple[int, int, bool
 _TAIL_SKIP = frozenset(("please", "pls", "plz", "now", "yaar", "na", ".", "!", "?", "।"))
 
 
-def _extract_what_from(text: str, tokens: list[_Tok], i: int) -> str | None:
+def _extract_what_from_span(text: str, tokens: list[_Tok], i: int) -> tuple[str | None, int | None]:
     """Find `to <subject>` at or after `i` within the same reminder clause (stop at independent actions)."""
     for idx in range(i, len(tokens)):
         w = tokens[idx].low
-        if w in (",", ".", "!", "?", ";", "।") or w in _NEW_ACTION_VERBS:
-            return None
+        if w in (",", ".", "!", "?", ";", "।") or w in _NEW_ACTION_VERBS or _starts_new_timer(tokens, idx):
+            return None, None
         if w == "to":
-            return _extract_what(text, tokens, idx)
-    return None
+            hit = _extract_what_span(text, tokens, idx)
+            return hit if hit else (None, None)
+    return None, None
 
 
 def _has_overlap(claimed: list[tuple[int, int]], span: tuple[int, int]) -> bool:
@@ -887,14 +925,14 @@ def _claim_span(claimed: list[tuple[int, int]], span: tuple[int, int]) -> bool:
 
 
 def _unreadable_tail_end(tokens: list[_Tok], start: int) -> int:
-    """Exclusive end index of an unreadable timer tail, leaving independent app commands intact."""
+    """Exclusive end index of an unreadable timer tail, leaving independent app/timer commands intact."""
     end = len(tokens)
     for idx in range(start, len(tokens)):
         w = tokens[idx].low
         if w in (".", "!", "?", ";", "।"):
             end = idx
             break
-        if w in _NEW_ACTION_VERBS:
+        if w in _NEW_ACTION_VERBS or _starts_new_timer(tokens, idx):
             end = idx - 1 if idx > start and tokens[idx - 1].low in _CONNECTORS else idx
             break
     return max(start, end)
@@ -988,21 +1026,22 @@ def _detect_timers(text: str, *, allow_questions: bool = False) -> list[_TimerMa
         if (hit := dur_by_start.get(dur_s)) is not None:
             secs, dur_end, dup = hit
             if dup or _tail_has_unparsed_duration(tokens, dur_end):
-                what = _extract_what_from(text, tokens, dur_end)
-                end_char = len(text) if what else tokens[max(dur_s, _unreadable_tail_end(tokens, dur_end) - 1)].end
+                what, what_end = _extract_what_from_span(text, tokens, dur_end)
+                end_char = (
+                    what_end
+                    if what_end is not None
+                    else tokens[max(dur_s, _unreadable_tail_end(tokens, dur_end) - 1)].end
+                )
                 add(_TimerMatch(None, what, True, (tokens[span_s].start, end_char)))
             else:
-                what = _extract_what(text, tokens, dur_end)
-                add(
-                    _TimerMatch(
-                        secs, what, False, (tokens[span_s].start, len(text) if what else tokens[dur_end - 1].end)
-                    )
-                )
+                what_hit = _extract_what_span(text, tokens, dur_end)
+                what, end_char = what_hit if what_hit else (None, tokens[dur_end - 1].end)
+                add(_TimerMatch(secs, what, False, (tokens[span_s].start, end_char)))
         else:
             # Also claim unreadable reminder subjects before suffix triggers scan inside `to <subject>`.
-            what = _extract_what_from(text, tokens, dur_s)
+            what, what_end = _extract_what_from_span(text, tokens, dur_s)
             tail_end = _unreadable_tail_end(tokens, dur_s)
-            end_char = len(text) if what else tokens[max(dur_s - 1, tail_end - 1)].end
+            end_char = what_end if what_end is not None else tokens[max(dur_s - 1, tail_end - 1)].end
             add(_TimerMatch(None, what, True, (tokens[span_s].start, end_char)))
 
     # 1. Suffix triggers next (handles "set a 5 minute timer for pasta").
@@ -1043,8 +1082,10 @@ def _detect_timers(text: str, *, allow_questions: bool = False) -> list[_TimerMa
         if hit is not None:
             secs, dur_end, dup = hit
             if dup or _tail_has_unparsed_duration(tokens, dur_end):
+                what, what_end = _extract_what_from_span(text, tokens, dur_end)
                 tail_end = _unreadable_tail_end(tokens, dur_end)
-                add(_TimerMatch(None, None, True, (tokens[span_s].start, tokens[max(dur_s, tail_end - 1)].end)))
+                end_char = what_end if what_end is not None else tokens[max(dur_s, tail_end - 1)].end
+                add(_TimerMatch(None, what, True, (tokens[span_s].start, end_char)))
                 continue
             end_char = tokens[dur_end - 1].end
             while dur_end < len(tokens) and tokens[dur_end].low in (
@@ -1068,8 +1109,9 @@ def _detect_timers(text: str, *, allow_questions: bool = False) -> list[_TimerMa
         end_idx = _unreadable_tail_end(tokens, dur_s)
         clause = tokens[dur_s:end_idx]
         if has_verb or _has_duration_clue(clause):
-            end_tok = clause[-1] if clause else tokens[dur_s - 1]
-            add(_TimerMatch(None, None, True, (tokens[span_s].start, end_tok.end)))
+            what, what_end = _extract_what_from_span(text, tokens, dur_s)
+            end_char = what_end if what_end is not None else (clause[-1] if clause else tokens[dur_s - 1]).end
+            add(_TimerMatch(None, what, True, (tokens[span_s].start, end_char)))
 
     matches.sort(key=lambda m: m.span[0])
     return matches

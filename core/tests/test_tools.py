@@ -910,6 +910,43 @@ def test_pr187_review_edge_cases():
     assert d_unreadable_open.asks_delay
     assert [(c.tool, c.args) for c in d_unreadable_open.calls] == [("open_app", {"app": "Safari"})]
 
+    # Round-3 review fixes:
+    # 1. Reminder subject containing another request defers local standalone confirmation.
+    rem_joke = detect("remind me in 5 minutes to call mom and tell me a joke", APPS)
+    assert answer("remind me in 5 minutes to call mom and tell me a joke", "en", rem_joke, {"seconds": 300}) is None
+
+    # 2. Connector tail recognizes Hindi/Hinglish fractions like aadha / आधा.
+    for frac_tail in ("set a timer for 1 ghanta aur aadha", "1 घंटा और आधा का टाइमर लगा दो"):
+        d_frac = detect(frac_tail, APPS)
+        assert d_frac.calls == [] and d_frac.asks_delay, frac_tail
+
+    # 3. Unreadable duration parts anywhere after a timer verb are rejected while modifiers stay valid.
+    for bad_mid in ("set a 1 minute foo 30 second timer", "set a twentyblarg 5 minute timer"):
+        d_mid = detect(bad_mid, APPS)
+        assert d_mid.calls == [] and d_mid.asks_delay, bad_mid
+
+    # 4. Reminder span stops at the subject clause boundary so later sentences still run.
+    rem_after = detect("remind me in 5 minutes to stretch. Open Safari", APPS)
+    assert [(c.tool, c.args) for c in rem_after.calls] == [
+        ("timer.set", {"seconds": 300, "label": "stretch"}),
+        ("open_app", {"app": "Safari"}),
+    ]
+
+    # 5. Unreadable timer-prefix paths preserve an explicit subject from the same clause.
+    d_pref_subj = detect("set a timer for 1 minute and foo seconds to boil eggs", APPS)
+    assert d_pref_subj.calls == [] and d_pref_subj.asks_delay and d_pref_subj.delay_subject == "boil eggs"
+    d_pref_subj2 = detect("set a timer for foo minutes to boil eggs", APPS)
+    assert d_pref_subj2.calls == [] and d_pref_subj2.asks_delay and d_pref_subj2.delay_subject == "boil eggs"
+
+    # 6. Following bare timer prefix (`timer for`, `remind me in`) is treated as a separate ignored timer.
+    for two_timers, first_s in (
+        ("set a timer for 5 minutes, timer for 10 minutes", 300),
+        ("set a timer for 1 minute and a half, timer for 10 minutes", 90),
+    ):
+        d_two = detect(two_timers, APPS)
+        assert [(c.tool, c.args) for c in d_two.calls] == [("timer.set", {"seconds": first_s})], two_timers
+        assert d_two.multi_note and "another timer" in d_two.notes[0], two_timers
+
 
 @pytest.mark.parametrize(
     "phrase",
