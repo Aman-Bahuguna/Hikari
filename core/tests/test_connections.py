@@ -63,6 +63,7 @@ async def test_outbound_http_discovery_call_and_validation(unused_tcp_port):
             await ask_mcp(url, "echo [1,2]")
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="uses POSIX shebang fake CLI scripts")
 @pytest.mark.parametrize("name", ["claude", "codex", "opencode", "hermes"])
 async def test_agent_receives_only_explicit_input(tmp_path, monkeypatch, name):
     home = tmp_path / ".local/bin"
@@ -167,6 +168,7 @@ async def test_discovery_excludes_paid_opencode_models(monkeypatch):
     assert await connections.models("opencode", "") == ["opencode/a-free"]
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="uses POSIX shebang fake CLI scripts")
 @pytest.mark.parametrize(("name", "binary"), [("peekaboo", "peekaboo"), ("macos", "macos-mcp")])
 async def test_desktop_permissions_are_bounded(tmp_path, monkeypatch, name, binary):
     from hikari_core.connections import desktop_mcp

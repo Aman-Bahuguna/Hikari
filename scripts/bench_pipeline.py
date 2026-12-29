@@ -98,14 +98,14 @@ def default_language(character: str) -> str | None:
     """The pack's defaultLanguage, which the app sends with character.select (it shapes the prompt and the hints)."""
     if character == "none":
         return None
-    return json.loads((REPO / "characters" / character / "character.json").read_text()).get("defaultLanguage")
+    return json.loads((REPO / "characters" / character / "character.json").read_text(encoding="utf-8")).get("defaultLanguage")
 
 
 def prompt_messages(character: str, history: int, history_turns: int) -> list[dict[str, str]]:
     """System prompt + history shaped like Hub.start_turn's (it keeps the last 2 * history_turns messages)."""
     persona, name, language = "", "Hikari", None
     if character != "none":
-        persona = (REPO / "characters" / character / "persona.md").read_text()
+        persona = (REPO / "characters" / character / "persona.md").read_text(encoding="utf-8")
         name = character.replace("-", " ").title()
         language = default_language(character)
     msgs: list[dict[str, str]] = [{"role": "system", "content": system_prompt(persona, name, language)}]
