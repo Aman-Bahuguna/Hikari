@@ -721,3 +721,18 @@ def test_pr187_review_edge_cases():
     rem_nested = detect("remind me in foo minutes to set a 10 minute timer", APPS)
     assert rem_nested.calls == [] and rem_nested.asks_delay
     assert rem_nested.delay_subject == "set a 10 minute timer"
+
+    # JayDev-27 review: ordinary words before the duration still set the timer.
+    for text, expected_s in (
+        ("set the 5-minute timer", 300),
+        ("start the 10 minute timer", 600),
+        ("set my 10 minute timer", 600),
+        ("set a quick 5 minute timer", 300),
+        ("start a pomodoro 25 minute timer", 1500),
+    ):
+        assert calls(text)[0] == [("timer.set", "read", {"seconds": expected_s})], text
+
+    # JayDev-27 review: unreadable `timer for` duration still offers to open an independent app command.
+    d_unreadable_open = detect("set a timer for foo minutes and open Safari", APPS)
+    assert d_unreadable_open.asks_delay
+    assert [(c.tool, c.args) for c in d_unreadable_open.calls] == [("open_app", {"app": "Safari"})]

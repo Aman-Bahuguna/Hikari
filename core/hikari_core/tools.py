@@ -621,6 +621,27 @@ def _tail_has_unparsed_duration(tokens: list[_Tok], i: int) -> bool:
     return any(_read_unit(clause, idx, after_digit=False) is not None for idx in range(len(clause)))
 
 
+_GARBLED_NUM = re.compile(
+    r"(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|"
+    r"sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fourty|fifty|sixty|seventy|eighty|ninety|"
+    r"hundred|thousand).+",
+    re.IGNORECASE,
+)
+
+
+def _looks_like_unparsed_number(tok: _Tok) -> bool:
+    w = tok.low
+    return (
+        tok.kind in ("num", "frac", "clock")
+        or w in _HI_NUMS
+        or w in _EN_ONES
+        or w in _EN_TENS
+        or w in _VAGUE_DURATION_WORDS
+        or w in ("hundred", "thousand", "half", "quarter", "आधा", "आधे", "डेढ़", "ढाई", "सवा", "साढ़े", "पौने")
+        or _GARBLED_NUM.fullmatch(w) is not None
+    )
+
+
 def _prefix_has_unparsed_duration(tokens: list[_Tok], dur_start: int) -> tuple[bool, int]:
     """Check tokens preceding `<DURATION> timer` for an unparsed leading part; also return span start token index."""
     if dur_start == 0:
@@ -664,23 +685,13 @@ def _prefix_has_unparsed_duration(tokens: list[_Tok], dur_start: int) -> tuple[b
             return True, clause_start
         last = core[-1]
         is_article = last.low in ("a", "an", "ek", "एक") and len(before) == len(core)
-        if not is_article and (
-            last.kind in ("num", "frac", "clock")
-            or last.low in _HI_NUMS
-            or last.low in _EN_ONES
-            or last.low in _EN_TENS
-            or last.low in ("hundred", "thousand", "half", "quarter", "आधा", "आधे", "डेढ़", "ढाई", "सवा", "साढ़े", "पौने")
-            or last.low in _VAGUE_DURATION_WORDS
-        ):
+        if not is_article and _looks_like_unparsed_number(last):
             return True, clause_start
 
-    # If a timer-setting verb ("set", "start", "put on", "give me") appears in `before`, nothing unparsed may follow it.
+    # If a timer-setting verb ("set", "start", "put on", "give me") appears in `before`, allow ordinary modifiers
+    # ("the", "my", "quick", "pomodoro") while rejecting unparsed number/unit tokens.
     verb_pos = next((i for i in range(len(before) - 1, -1, -1) if before[i].low in _TIMER_VERBS), None)
     if verb_pos is not None:
-        after_verb = [t.low for t in before[verb_pos + 1 :]]
-        allowed = {"up", "on", "me", "a", "an", "ek", "एक", "new", "another"}
-        if any(w not in allowed for w in after_verb):
-            return True, clause_start + verb_pos
         return False, clause_start + verb_pos
 
     # No verb before `<DURATION> timer`: allow only polite/conversational lead words, not stray garbled words.
@@ -980,11 +991,9 @@ def _detect_timers(text: str) -> list[_TimerMatch]:
             add(_TimerMatch(secs, None, False, (tokens[span_s].start, end_char)))
             continue
         # `hit is None`: distinguish "set a timer for twentyish minutes" from "I bought a timer for my kitchen".
-        clause: list[_Tok] = []
-        for idx in range(dur_s, len(tokens)):
-            if tokens[idx].low in (".", "!", "?", ";", "।"):
-                break
-            clause.append(tokens[idx])
+        # Stop at independent action boundaries so "set a timer for foo minutes and open Safari" still opens Safari.
+        end_idx = _unreadable_tail_end(tokens, dur_s)
+        clause = tokens[dur_s:end_idx]
         if has_verb or _has_duration_clue(clause):
             end_tok = clause[-1] if clause else tokens[dur_s - 1]
             add(_TimerMatch(None, None, True, (tokens[span_s].start, end_tok.end)))
