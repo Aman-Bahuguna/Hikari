@@ -16,8 +16,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import re
 import uuid
+from bisect import bisect_left
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -77,22 +79,92 @@ _ASKS_TO_OPEN = re.compile(
     r"^\W*(?:(?:hey\s+)?\w+,\s*)?(?:please\s+|pls\s+|can you\s+|could you\s+)?(?:open|launch)\b", re.I
 )
 _NOT_A_REQUEST = re.compile(r"\b(?:don'?t|do not|never|didn'?t|did you|have you|why did)\b", re.IGNORECASE)
+_QUESTION_ABOUT_TIMER = re.compile(
+    r"^\W*(?:what|why|how|when|where|who|which|is|are|was|were|does)\b"
+    r"|^\W*do\s+(?:you|i|we|they|my|the|any|timers?|alarms?)\b"
+    r"|^\W*(?:क्या\s+(?:मेरा|कोई|टाइमर)|कितना|कितनी|कितने|कब)\b",
+    re.IGNORECASE,
+)
+_HAS_TIMER_TRIGGER = re.compile(r"\b(?:timers?|alarms?|remind)\b|टाइमर|अलार्म|याद\s*दिला|\byaad\s+dila", re.I)
 
-_NUM_WORDS = {
-    "a": 1, "an": 1, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8,
-    "nine": 9, "ten": 10, "fifteen": 15, "twenty": 20, "twenty-five": 25, "thirty": 30, "forty": 40,
-    "forty-five": 45, "sixty": 60, "ek": 1, "do": 2, "teen": 3, "char": 4, "paanch": 5, "das": 10, "pandrah": 15,
-    "bees": 20, "pachees": 25, "tees": 30,
+_DIGITS = str.maketrans("०१२३४५६७८९’", "0123456789'")
+_TOKEN_RX = re.compile(
+    r"(?P<clock>\d{1,2}:\d{2})"
+    r"|(?P<frac>\d+/[1-9]\d*)"
+    r"|(?P<num>\d+(?:\.\d+)?)"
+    r"|(?P<word>[a-zA-Z\u0900-\u0963\u0970-\u097f]+)"
+    r"|(?P<punct>[,;&+/.!?।:-])"
+    r"|(?P<other>\S)"
+)
+
+_EN_ONES = {
+    w: i
+    for i, w in enumerate(
+        "zero one two three four five six seven eight nine "
+        "ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen".split()
+    )
+}
+_EN_TENS = {w: (i + 2) * 10 for i, w in enumerate("twenty thirty forty fifty sixty seventy eighty ninety".split())} | {
+    "fourty": 40
+}
+_HI_1_TO_60 = (
+    "एक दो तीन चार पाँच छह सात आठ नौ दस ग्यारह बारह तेरह चौदह पंद्रह सोलह सत्रह अठारह उन्नीस बीस "
+    "इक्कीस बाईस तेईस चौबीस पच्चीस छब्बीस सत्ताईस अट्ठाईस उनतीस तीस इकतीस बत्तीस तैंतीस चौंतीस पैंतीस "
+    "छत्तीस सैंतीस अड़तीस उनतालीस चालीस इकतालीस बयालीस तैंतालीस चवालीस पैंतालीस छियालीस सैंतालीस अड़तालीस "
+    "उनचास पचास इक्यावन बावन तिरपन चौवन पचपन छप्पन सत्तावन अट्ठावन उनसठ साठ"
+).split()
+_HI_NUMS: dict[str, int] = {w: i for i, w in enumerate(_HI_1_TO_60, 1)} | {
+    "पांच": 5, "छः": 6, "छे": 6, "पन्द्रह": 15, "अठाईस": 28, "सत्तर": 70, "पचहत्तर": 75, "अस्सी": 80, "नब्बे": 90, "सौ": 100,
+    "ek": 1, "do": 2, "teen": 3, "char": 4, "chaar": 4, "paanch": 5, "panch": 5, "chhah": 6, "chhe": 6, "che": 6,
+    "saat": 7, "aath": 8, "nau": 9, "das": 10, "gyarah": 11, "barah": 12, "baarah": 12, "terah": 13, "chaudah": 14,
+    "pandrah": 15, "solah": 16, "satrah": 17, "atharah": 18, "unnis": 19, "unnees": 19, "bees": 20, "ikkis": 21,
+    "bais": 22, "baees": 22, "teis": 23, "chaubis": 24, "pachees": 25, "pachchis": 25, "pachis": 25, "chhabbis": 26,
+    "sattais": 27, "atthais": 28, "untis": 29, "tees": 30, "paintees": 35, "paintis": 35, "chalis": 40,
+    "chaalees": 40, "paintalis": 45, "paintaalees": 45, "pachas": 50, "pachaas": 50, "pachpan": 55, "saath": 60,
+    "sattar": 70, "assi": 80, "nabbe": 90, "sau": 100,
 }  # fmt: skip
-_N = r"(?P<n>\d+(?:\.\d+)?|" + "|".join(sorted(_NUM_WORDS, key=len, reverse=True)) + ")"
-_UNIT = r"(?P<unit>sec(?:ond)?s?|min(?:ute)?s?|mins?|hours?|hrs?|ghante?|minat)"
-_TIMER = [
-    re.compile(rf"\bremind me in\s+{_N}\s*{_UNIT}(?:\s+to\s+(?P<what>[^.!?]{{1,60}}))?", re.IGNORECASE),
-    re.compile(rf"\bremind me to\s+(?P<what>[^.!?]{{1,60}})\s+in\s+{_N}\s*{_UNIT}\b", re.IGNORECASE),
-    re.compile(rf"\b{_N}[\s-]*{_UNIT}\s+(?:(?:ka|ki|ke|long)\s+)?(?:timer|alarm)\b", re.IGNORECASE),
-    re.compile(rf"\b(?:timer|alarm)\s+(?:for|of|in)\s+{_N}\s*{_UNIT}\b", re.IGNORECASE),
-]
-_HALF_HOUR = re.compile(r"\bhalf an? hour\s+(?:timer|alarm)\b|\b(?:timer|alarm)\s+for\s+half an? hour\b", re.I)
+
+_UNITS: dict[str, tuple[str, float]] = {
+    w: (kind, mult)
+    for kind, mult, words in (
+        ("ms", 0.001, "ms msec msecs millisecond milliseconds"),
+        ("sec", 1.0, "sec secs second seconds sekand sekands सेकंड सेकेंड सेकण्ड सेकंड्स सेकेंड्स"),
+        ("min", 60.0, "min mins minute minutes minat minats मिनट मिनट्स मिनिट"),
+        ("hour", 3600.0, "hr hrs hour hours ghanta ghante ghanto ghanton घंटा घंटे घंटों घण्टा घण्टे घण्टों"),
+        ("day", 86400.0, "day days din दिन दिनों"),
+        ("week", 604800.0, "week weeks hafta hafte हफ़्ता हफ़्ते हफ्ता हफ्ते सप्ताह"),
+    )
+    for w in words.split()
+}
+_DIGIT_ONLY_UNITS: dict[str, tuple[str, float]] = {
+    "s": ("sec", 1.0),
+    "m": ("min", 60.0),
+    "h": ("hour", 3600.0),
+    "ms": ("ms", 0.001),
+}
+_CONNECTORS = frozenset("and aur और & +".split())
+_TIMER_NOUNS = frozenset("timer alarm टाइमर अलार्म".split())
+_TIMER_VERBS = frozenset("set start put make create run begin add schedule give".split())
+_POLITE_LEAD = frozenset(
+    (
+        "hey hi hello ok okay hikari हिकारी नमस्ते हैलो please pls plz can could would will you do for me "
+        "just now quickly also then zara ज़रा जरा yaar यार भाई mujhe मुझे मेरा मेरी मेरे अपना i want need to a an ek एक"
+    ).split()
+)
+_POLITE_TAIL = frozenset(
+    (
+        "please pls plz now thanks thank you yaar na का की के लिए में ka ki ke liye mein "
+        "लगा लगाओ लगाना लगाइए दो देना दीजिए laga lagao lagana do karo करो"
+    ).split()
+)
+_VAGUE_DURATION_WORDS = frozenset("few some several bit while couple कुछ थोड़ी थोड़े थोड़ा देर".split())
+_NEW_ACTION_VERBS = frozenset(
+    (
+        "open launch start run fire pull bring tell say play stop cancel close show check ask set "
+        "kholo kholdo chalu chalao batao"
+    ).split()
+)
+
 _CANCEL_TIMER = re.compile(
     r"\b(?:cancel|stop|clear|turn off|band karo)\b.{0,30}\b(?:timer|alarm)s?\b"
     r"|\b(?:timer|alarm)s?\s+(?:band|cancel|stop|clear)\s+kar(?:o|do|\s+do)\b",
@@ -105,7 +177,7 @@ _SET_TIMER_INTENT = re.compile(
     r"\b(?:set|start|create|add|put|make|schedule|begin)\s+(?:me\s+|up\s+|on\s+)?"
     r"(?:a\s+|an\s+|another\s+|new\s+)?(?:[\w\s-]{0,30}\s+)?(?:timer|alarm)\b"
     r"|\bremind me in\b"
-    rf"|\bremind me to\s+[^.!?]{{1,60}}\s+in\s+{_N}\s*{_UNIT}\b"
+    r"|\bremind me to\s+[^.!?]{1,60}\s+in\s+\S"
     r"|\b(?:timer|alarm)\s+(?:laga(?:o|\s+do)?|set\s+kar(?:o|\s+do)?|shuru\s+kar(?:o|\s+do)?|chalu\s+kar(?:o|\s+do)?)\b"
     r"|(?:टाइमर|अलार्म)\s*(?:लगा(?:ओ|\s*दो)?|सेट\s*कर(?:ो|\s*दो)?|शुरू\s*कर(?:ो|\s*दो)?|चालू\s*कर(?:ो|\s*दो)?)"
     r"|बाद याद दिला"
@@ -173,6 +245,7 @@ _LABEL_STOPWORDS = frozenset(
     }
 )  # fmt: skip
 MAX_TIMER_S = 24 * 3600
+MAX_DETECT_CHARS = 8192  # bound event-loop parsing work on large pasted messages
 
 
 @dataclass
@@ -189,15 +262,940 @@ class Detected:
     calls: list[Call]
     notes: list[str]  # for the LLM, with this message only (never stored)
     asks_delay: bool = False
+    delay_subject: str | None = None
+    timer_span: tuple[int, int] | None = None  # slice of `text` consumed by the timer request, if any
+    multi_note: bool = False  # True when `notes` was merged from more than one finding
     reply: str | None = None  # filled by the hub only after the action has an outcome
+
+
+@dataclass(slots=True)
+class _Tok:
+    kind: str  # clock | frac | num | word | punct
+    low: str
+    start: int
+    end: int
+
+
+@dataclass(slots=True)
+class _TimerMatch:
+    seconds: int | None
+    what: str | None
+    unreadable: bool
+    span: tuple[int, int]
+
+
+def _tokenize(text: str) -> list[_Tok]:
+    norm = text.translate(_DIGITS)
+    return [_Tok(m.lastgroup or "word", m.group().lower(), m.start(), m.end()) for m in _TOKEN_RX.finditer(norm)]
+
+
+def _skip_hyphen(tokens: list[_Tok], i: int) -> int:
+    return i + 1 if i < len(tokens) and tokens[i].low == "-" else i
+
+
+def _read_unit(tokens: list[_Tok], i: int, *, after_digit: bool) -> tuple[str, float, int] | None:
+    if i >= len(tokens) or tokens[i].kind != "word":
+        return None
+    w = tokens[i].low
+    if w in _DIGIT_ONLY_UNITS:
+        return (*_DIGIT_ONLY_UNITS[w], i + 1) if after_digit else None
+    if hit := _UNITS.get(w):
+        return (*hit, i + 1)
+    return None
+
+
+def _read_under_100(tokens: list[_Tok], i: int) -> tuple[int, int] | None:
+    if i >= len(tokens) or tokens[i].kind != "word":
+        return None
+    w = tokens[i].low
+    if (v := _EN_ONES.get(w)) is not None:
+        return v, i + 1
+    if (tens := _EN_TENS.get(w)) is not None:
+        j = _skip_hyphen(tokens, i + 1)
+        if j < len(tokens) and tokens[j].kind == "word" and 1 <= _EN_ONES.get(tokens[j].low, 0) <= 9:
+            return tens + _EN_ONES[tokens[j].low], j + 1
+        return tens, i + 1
+    return None
+
+
+def _read_en_int(tokens: list[_Tok], i: int) -> tuple[int, int] | None:
+    """Compositional English number words (`twenty five`, `twenty-five`, `one hundred and twenty`)."""
+    j = i
+    total = 0
+    scaled = False
+
+    def scale_lead(pos: int, allow_tens: bool) -> tuple[int, int] | None:
+        if pos < len(tokens) and tokens[pos].low in ("a", "an"):
+            return 1, pos + 1
+        if allow_tens:
+            return _read_under_100(tokens, pos)
+        if pos < len(tokens) and (v := _EN_ONES.get(tokens[pos].low)) is not None and v >= 1:
+            return v, pos + 1
+        return None
+
+    if lead := scale_lead(j, allow_tens=True):
+        k = _skip_hyphen(tokens, lead[1])
+        if k < len(tokens) and tokens[k].low == "thousand":
+            total += lead[0] * 1000
+            j = k + 1
+            scaled = True
+
+    k = j + 1 if scaled and j < len(tokens) and tokens[j].low == "and" else j
+    if lead := scale_lead(k, allow_tens=False):
+        m = _skip_hyphen(tokens, lead[1])
+        if m < len(tokens) and tokens[m].low == "hundred":
+            total += lead[0] * 100
+            j = m + 1
+            scaled = True
+
+    k = j + 1 if scaled and j < len(tokens) and tokens[j].low == "and" else j
+    if rem := _read_under_100(tokens, k):
+        total += rem[0]
+        j = rem[1]
+    return (total, j) if j > i else None
+
+
+def _read_word_fraction(tokens: list[_Tok], i: int) -> tuple[float, int] | None:
+    """Standalone fractional phrases (`half an`, `a quarter of an`, `three-quarters`)."""
+    n = len(tokens)
+    if i >= n or tokens[i].kind != "word":
+        return None
+    j = i
+    has_det = tokens[j].low in ("a", "an", "one")
+    if has_det:
+        j += 1
+    if j < n and tokens[j].low in ("half", "quarter", "third"):
+        val = 0.5 if tokens[j].low == "half" else 0.25 if tokens[j].low == "quarter" else 1.0 / 3.0
+        j += 1
+    elif not has_det and tokens[i].low in ("two", "three"):
+        k = _skip_hyphen(tokens, i + 1)
+        if k < n and tokens[k].low == "quarters" and tokens[i].low == "three":
+            val, j = 0.75, k + 1
+        elif k < n and tokens[k].low == "thirds" and tokens[i].low == "two":
+            val, j = 2.0 / 3.0, k + 1
+        else:
+            return None
+    else:
+        return None
+    if j < n and tokens[j].low == "of":
+        j += 1
+    if j < n and tokens[j].low in ("a", "an"):
+        j += 1
+    return val, j
+
+
+def _parse_frac(raw: str) -> float | None:
+    try:
+        num_s, den_s = raw.split("/", 1)
+        den = int(den_s)
+        if den <= 0:
+            return None
+        val = int(num_s) / den
+        return val if math.isfinite(val) else None
+    except (ValueError, ZeroDivisionError, OverflowError):
+        return None
+
+
+def _parse_num(raw: str) -> float | None:
+    try:
+        val = float(raw)
+        return val if math.isfinite(val) else None
+    except (ValueError, OverflowError):
+        return None
+
+
+def _read_hi_scale(tokens: list[_Tok], i: int) -> tuple[float, int] | None:
+    """Return `(multiplier, next_index)` for Hindi/Hinglish scale words (`सौ`/`sau`, `हज़ार`/`hazaar`)."""
+    if i >= len(tokens) or tokens[i].kind != "word":
+        return None
+    w = tokens[i].low
+    if w in ("सौ", "sau"):
+        return 100.0, i + 1
+    if w in ("हज़ार", "हजार", "hazar", "hazaar"):
+        return 1000.0, i + 1
+    return None
+
+
+def _read_simple_base_number(tokens: list[_Tok], i: int) -> tuple[float, int] | None:
+    if i >= len(tokens):
+        return None
+    if tokens[i].kind == "num":
+        val = _parse_num(tokens[i].low)
+        if val is None:
+            return None
+        if sc := _read_hi_scale(tokens, i + 1):
+            return val * sc[0], sc[1]
+        return val, i + 1
+    if (v := _HI_NUMS.get(tokens[i].low)) is not None:
+        if v < 100 and (sc := _read_hi_scale(tokens, i + 1)):
+            return float(v) * sc[0], sc[1]
+        return float(v), i + 1
+    if en := _read_en_int(tokens, i):
+        return float(en[0]), en[1]
+    return None
+
+
+def _unit_follows(tokens: list[_Tok], i: int, *, after_digit: bool = False) -> bool:
+    return _read_unit(tokens, _skip_hyphen(tokens, i), after_digit=after_digit) is not None
+
+
+def _read_mixed_tail(tokens: list[_Tok], i: int) -> tuple[float, int] | None:
+    """`... and a half` / `... and 1/2` immediately before a unit (`one and a half hours`, `1 1/2 mins`)."""
+    n = len(tokens)
+    if i < n and tokens[i].kind == "frac":
+        if (fv := _parse_frac(tokens[i].low)) is not None and _unit_follows(tokens, i + 1, after_digit=True):
+            return fv, i + 1
+    if i < n and tokens[i].low == "and":
+        if i + 1 < n and tokens[i + 1].kind == "frac":
+            if (fv := _parse_frac(tokens[i + 1].low)) is not None and _unit_follows(tokens, i + 2, after_digit=True):
+                return fv, i + 2
+        if (wf := _read_word_fraction(tokens, i + 1)) and _unit_follows(tokens, wf[1], after_digit=True):
+            return wf[0], wf[1]
+    return None
+
+
+def _read_quantity(tokens: list[_Tok], i: int) -> tuple[float, bool, int] | None:
+    if i >= len(tokens):
+        return None
+    tok = tokens[i]
+    if tok.kind == "num":
+        val = _parse_num(tok.low)
+        if val is None:
+            return None
+        if "." not in tok.low and (mixed := _read_mixed_tail(tokens, i + 1)):
+            return val + mixed[0], tokens[mixed[1] - 1].kind == "frac", mixed[1]
+        return val, True, i + 1
+    if tok.kind == "frac":
+        val = _parse_frac(tok.low)
+        if val is None:
+            return None
+        j = i + 1
+        if j < len(tokens) and tokens[j].low == "of":
+            j += 1
+        if j < len(tokens) and tokens[j].low in ("a", "an"):
+            j += 1
+        return val, j == i + 1, j
+    if tok.kind != "word":
+        return None
+    w = tok.low
+
+    # Hindi / Hinglish fractional idioms: साढ़े तीन, सवा दो, पौने दो, सवा सौ, डेढ़ सौ, ढाई सौ, आधा.
+    if w in ("साढ़े", "साढे", "sadhe", "saadhe"):
+        if sc := _read_hi_scale(tokens, i + 1):
+            return 1.5 * sc[0], False, sc[1]
+        if base := _read_simple_base_number(tokens, i + 1):
+            # "साढ़े दो सौ" = 2.5 * 100 = 250; "साढ़े तीन" = 3.5.
+            if base[1] > i + 2 and (scale := _read_hi_scale(tokens, base[1] - 1)):
+                lead_val = base[0] / scale[0]
+                return (lead_val + 0.5) * scale[0], False, base[1]
+            return base[0] + 0.5, False, base[1]
+        return None
+    if w in ("सवा", "sawa", "sava"):
+        if sc := _read_hi_scale(tokens, i + 1):
+            return 1.25 * sc[0], False, sc[1]
+        if base := _read_simple_base_number(tokens, i + 1):
+            if base[1] > i + 2 and (scale := _read_hi_scale(tokens, base[1] - 1)):
+                lead_val = base[0] / scale[0]
+                return (lead_val + 0.25) * scale[0], False, base[1]
+            return base[0] + 0.25, False, base[1]
+        return 1.25, False, i + 1
+    if w in ("पौने", "paune"):
+        if sc := _read_hi_scale(tokens, i + 1):
+            return 0.75 * sc[0], False, sc[1]
+        if base := _read_simple_base_number(tokens, i + 1):
+            if base[1] > i + 2 and (scale := _read_hi_scale(tokens, base[1] - 1)):
+                lead_val = base[0] / scale[0]
+                return (0.75 if lead_val <= 1 else lead_val - 0.25) * scale[0], False, base[1]
+            return (0.75 if base[0] <= 1 else base[0] - 0.25), False, base[1]
+        return 0.75, False, i + 1
+    if w in ("पौना", "pauna", "चौथाई"):
+        val = 0.25 if w == "चौथाई" else 0.75
+        if sc := _read_hi_scale(tokens, i + 1):
+            return val * sc[0], False, sc[1]
+        return val, False, i + 1
+    if w in ("एक", "ek") and i + 1 < len(tokens) and tokens[i + 1].low == "चौथाई":
+        return 0.25, False, i + 2
+    if w in ("आधा", "आधे", "aadha", "aadhe"):
+        if sc := _read_hi_scale(tokens, i + 1):
+            return 0.5 * sc[0], False, sc[1]
+        return 0.5, False, i + 1
+    if w in ("डेढ़", "dedh"):
+        if sc := _read_hi_scale(tokens, i + 1):
+            return 1.5 * sc[0], False, sc[1]
+        return 1.5, False, i + 1
+    if w in ("ढाई", "dhai", "dhaai"):
+        if sc := _read_hi_scale(tokens, i + 1):
+            return 2.5 * sc[0], False, sc[1]
+        return 2.5, False, i + 1
+
+    if wf := _read_word_fraction(tokens, i):
+        return wf[0], False, wf[1]
+
+    # "a couple (of) minutes"
+    j = i + 1 if w in ("a", "an") else i
+    if j < len(tokens) and tokens[j].low == "couple":
+        k = j + 2 if j + 1 < len(tokens) and tokens[j + 1].low == "of" else j + 1
+        return 2.0, False, k
+
+    if en := _read_en_int(tokens, i):
+        if mixed := _read_mixed_tail(tokens, en[1]):
+            return en[0] + mixed[0], False, mixed[1]
+        return float(en[0]), False, en[1]
+
+    if (hv := _HI_NUMS.get(w)) is not None:
+        if hv == 1 and i + 1 < len(tokens) and tokens[i + 1].low in ("सौ", "sau"):
+            j = i + 2
+            if (rem := _HI_NUMS.get(tokens[j].low if j < len(tokens) else "")) and rem < 100:
+                return float(100 + rem), False, j + 1
+            return 100.0, False, j
+        if hv < 100 and (sc := _read_hi_scale(tokens, i + 1)):
+            return float(hv) * sc[0], False, sc[1]
+        return float(hv), False, i + 1
+
+    if w in ("a", "an"):
+        return 1.0, False, i + 1
+    return None
+
+
+def _read_segment(tokens: list[_Tok], i: int) -> tuple[str, float, int] | None:
+    qty_hit = _read_quantity(tokens, i)
+    if qty_hit is None:
+        return None
+    qty, is_digit, j = qty_hit
+    j = _skip_hyphen(tokens, j)
+    unit_hit = _read_unit(tokens, j, after_digit=is_digit)
+    if unit_hit is None:
+        return None
+    unit_kind, mult, k = unit_hit
+    # Post-unit fraction ("an hour and a half"), but NOT when another unit (incl. shorthand) follows.
+    if k < len(tokens) and tokens[k].low in ("and", "&") and (wf := _read_word_fraction(tokens, k + 1)):
+        if not _unit_follows(tokens, wf[1], after_digit=True):
+            qty += wf[0]
+            k = wf[1]
+    secs = qty * mult
+    if not math.isfinite(secs):
+        return unit_kind, float(MAX_TIMER_S + 1), k
+    return unit_kind, min(secs, 1e12), k
+
+
+def _read_duration(tokens: list[_Tok], i: int) -> tuple[int, int, bool] | None:
+    """Parse a maximal run of `<number> <unit>` segments starting at `tokens[i]`."""
+    first = _read_segment(tokens, i)
+    if first is None:
+        return None
+    seen = {first[0]}
+    total = first[1]
+    cur = first[2]
+    duplicate = False
+    n = len(tokens)
+    while cur < n:
+        sep = cur + 1 if tokens[cur].low == "," else cur
+        if sep < n and tokens[sep].low in _CONNECTORS:
+            sep += 1
+        nxt = _read_segment(tokens, sep)
+        if nxt is None:
+            break
+        if nxt[0] in seen:
+            duplicate = True
+        seen.add(nxt[0])
+        total += nxt[1]
+        cur = nxt[2]
+    return int(round(min(total, 1e12))), cur, duplicate
+
+
+def _starts_new_timer(tokens: list[_Tok], idx: int) -> bool:
+    """True when `tokens[idx]` begins a separate timer/reminder request (`timer for`, `remind me in`)."""
+    w = tokens[idx].low
+    n = len(tokens)
+    return (w in ("timer", "alarm") and idx + 1 < n and tokens[idx + 1].low in ("for", "of", "in", "on")) or (
+        w == "remind" and idx + 2 < n and tokens[idx + 1].low == "me" and tokens[idx + 2].low in ("in", "after")
+    )
+
+
+def _has_duration_clue(tokens: list[_Tok]) -> bool:
+    for idx, t in enumerate(tokens):
+        if t.kind in ("num", "frac", "clock") or t.low in _VAGUE_DURATION_WORDS:
+            return True
+        if _read_unit(tokens, idx, after_digit=idx > 0 and tokens[idx - 1].kind == "num") is not None:
+            return True
+        if t.low not in ("a", "an") and _read_quantity(tokens, idx) is not None:
+            return True
+    return False
+
+
+def _tail_has_unparsed_duration(tokens: list[_Tok], i: int) -> bool:
+    """After a valid duration following `timer for` / `remind me in`, reject any dangling second part."""
+    n = len(tokens)
+    if i >= n:
+        return False
+    first = tokens[i]
+    # A bare number, fraction, clock time, or unit (including shorthand `s`/`m`/`h`/`ms`) immediately after the parsed
+    # duration means part failed to parse.
+    if (
+        first.kind in ("num", "frac", "clock")
+        or first.low in _DIGIT_ONLY_UNITS
+        or _read_unit(tokens, i, after_digit=False) is not None
+    ):
+        return True
+    if _read_quantity(tokens, i) is not None and first.low not in ("a", "an", "do"):
+        return True
+
+    # Comma or connector ("and foo seconds", "and 30", ", foo seconds", ", 30"): only a new clause/verb is OK.
+    if first.low == ",":
+        after = i + 1
+        while after < n and tokens[after].low in _POLITE_TAIL:
+            after += 1
+        if after >= n:
+            return False
+        if tokens[after].low in _CONNECTORS:
+            return _tail_has_unparsed_duration(tokens, after)
+        if (
+            tokens[after].low in _NEW_ACTION_VERBS
+            or _starts_new_timer(tokens, after)
+            or tokens[after].low
+            in (
+                "i",
+                "it",
+                "we",
+                "you",
+                "he",
+                "she",
+                "they",
+                "that",
+                "this",
+                "there",
+                "so",
+                "because",
+                "while",
+            )
+        ):
+            return False
+        if tokens[after].kind in ("num", "frac", "clock"):
+            return True
+        clause = []
+        for idx in range(after, n):
+            t = tokens[idx]
+            if t.low in (".", "!", "?", ";", "।") or t.low in _NEW_ACTION_VERBS or _starts_new_timer(tokens, idx):
+                break
+            clause.append(t)
+        return _has_duration_clue(clause)
+
+    if first.low in _CONNECTORS:
+        after = i + 1
+        if after >= n:
+            return True  # trailing "and" with missing second part
+        if tokens[after].low in _NEW_ACTION_VERBS or _starts_new_timer(tokens, after):
+            return False  # e.g. "set a timer for 5 minutes and open VS Code"
+        clause = []
+        for idx in range(after, n):
+            t = tokens[idx]
+            if t.low in (".", "!", "?", ";", "।") or t.low in _NEW_ACTION_VERBS or _starts_new_timer(tokens, idx):
+                break
+            clause.append(t)
+        return True if not clause or _has_duration_clue(clause) else False
+
+    # Unconnected trailing tokens before a clause break, e.g. "1 minute twentyish seconds" or "1 minute some seconds".
+    if first.low in (".", "!", "?", ";", "।", "to", "for", "about", "because", "while", "so", "before", "after"):
+        return False
+    k = i
+    while k < n and tokens[k].low in _POLITE_TAIL:
+        k += 1
+    if k >= n or tokens[k].low in (",", ".", "!", "?", ";", "।") or tokens[k].low in _CONNECTORS:
+        if k < n and tokens[k].low in _CONNECTORS:
+            return _tail_has_unparsed_duration(tokens, k)
+        return False
+    clause = []
+    for t in tokens[k:]:
+        if t.low in (",", ".", "!", "?", ";", "।") or t.low in _NEW_ACTION_VERBS:
+            break
+        clause.append(t)
+    return any(_read_unit(clause, idx, after_digit=False) is not None for idx in range(len(clause)))
+
+
+_GARBLED_NUM = re.compile(
+    r"(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|"
+    r"sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fourty|fifty|sixty|seventy|eighty|ninety|"
+    r"hundred|thousand).+",
+    re.IGNORECASE,
+)
+
+
+def _looks_like_unparsed_number(tok: _Tok) -> bool:
+    w = tok.low
+    return (
+        tok.kind in ("num", "frac", "clock")
+        or w in _HI_NUMS
+        or w in _EN_ONES
+        or w in _EN_TENS
+        or w in _VAGUE_DURATION_WORDS
+        or w in ("hundred", "thousand", "half", "quarter", "आधा", "आधे", "डेढ़", "ढाई", "सवा", "साढ़े", "पौने")
+        or _GARBLED_NUM.fullmatch(w) is not None
+    )
+
+
+def _prefix_has_unparsed_duration(tokens: list[_Tok], dur_start: int) -> tuple[bool, int]:
+    """Check tokens preceding `<DURATION> timer` for an unparsed leading part; also return span start token index."""
+    if dur_start == 0:
+        return False, 0
+    # Walk back to the start of the current clause. A comma only splits clauses when it isn't a list separator
+    # inside a broken compound duration ("foo hours, 30 minutes timer" vs "Open Chrome, 10 minute timer").
+    clause_start = 0
+    has_verb_after_comma = False
+    for idx in range(dur_start - 1, -1, -1):
+        w = tokens[idx].low
+        if w in _TIMER_VERBS:
+            has_verb_after_comma = True
+        if w in (";", ".", "!", "?", "।"):
+            clause_start = idx + 1
+            break
+        if (w == "," or w in ("and", "then", "aur", "और")) and idx > 0:
+            prev = tokens[idx - 1]
+            prev_is_unit = _read_unit(tokens, idx - 1, after_digit=idx >= 2 and tokens[idx - 2].kind == "num")
+            prev_is_num = (
+                prev.kind in ("num", "frac")
+                or prev.low in _HI_NUMS
+                or prev.low in _EN_ONES
+                or prev.low in _EN_TENS
+                or prev.low in ("half", "quarter", "hundred", "thousand", "आधा", "आधे", "डेढ़", "ढाई")
+            )
+            if has_verb_after_comma or (not prev_is_unit and not prev_is_num):
+                clause_start = idx + 1
+                break
+
+    before = tokens[clause_start:dur_start]
+    if not before:
+        return False, dur_start
+
+    # Strip trailing connector to inspect what sat before it ("foo minutes and 30 seconds timer", "1 and 30s timer").
+    core = before[:-1] if before[-1].low in _CONNECTORS or before[-1].low == "," else before
+    if before[-1].low in _CONNECTORS and not core:
+        return True, clause_start
+    if core:
+        last_idx = clause_start + len(core) - 1
+        if _read_unit(tokens, last_idx, after_digit=last_idx > 0 and tokens[last_idx - 1].kind == "num") is not None:
+            return True, clause_start
+        last = core[-1]
+        is_article = last.low in ("a", "an", "ek", "एक") and len(before) == len(core)
+        if not is_article and _looks_like_unparsed_number(last):
+            return True, clause_start
+
+    # If a timer-setting verb ("set", "start", "put on", "give me") appears in `before`, allow ordinary modifiers
+    # ("the", "my", "quick", "pomodoro") while rejecting unparsed number/unit tokens anywhere after the verb.
+    verb_pos = next((i for i in range(len(before) - 1, -1, -1) if before[i].low in _TIMER_VERBS), None)
+    if verb_pos is not None:
+        for offset in range(verb_pos + 1, len(before)):
+            tok = before[offset]
+            if tok.low in ("a", "an", "ek", "एक"):
+                continue
+            tok_idx = clause_start + offset
+            if (
+                _looks_like_unparsed_number(tok)
+                or _read_unit(tokens, tok_idx, after_digit=tok_idx > 0 and tokens[tok_idx - 1].kind == "num")
+                is not None
+            ):
+                return True, clause_start + verb_pos
+        return False, clause_start + verb_pos
+
+    # No verb before `<DURATION> timer`: refuse only when words before the number look like an unreadable
+    # number or time unit (ordinary words like 'bhai', 'quick', 'another', 'turn on' are allowed).
+    for offset, tok in enumerate(before):
+        if tok.low in ("a", "an", "ek", "एक"):
+            continue
+        tok_idx = clause_start + offset
+        # English verb "do" ("let's do a 25 minute timer", "can you do a 5 minute timer") is not Hindi "do" (2).
+        if (
+            tok.low == "do"
+            and tok_idx + 1 < len(tokens)
+            and tokens[tok_idx + 1].low in ("a", "an", "the", "my", "another", "quick")
+        ):
+            continue
+        if (
+            _looks_like_unparsed_number(tok)
+            or _read_unit(tokens, tok_idx, after_digit=tok_idx > 0 and tokens[tok_idx - 1].kind == "num") is not None
+        ):
+            return True, clause_start
+    return False, clause_start
+
+
+def _extract_what_span(text: str, tokens: list[_Tok], i: int) -> tuple[str, int] | None:
+    if i + 1 < len(tokens) and tokens[i].low == "to":
+        start = tokens[i + 1].start
+        raw = text[start:]
+        m = re.match(r"([^.!?।]{1,60})", raw)
+        if m:
+            what = m.group(1).strip()
+            if what:
+                return what, start + m.end()
+    return None
+
+
+def _extract_what(text: str, tokens: list[_Tok], i: int) -> str | None:
+    hit = _extract_what_span(text, tokens, i)
+    return hit[0] if hit else None
+
+
+def _match_prefix_triggers(tokens: list[_Tok]) -> list[tuple[int, int, bool, bool]]:
+    """Return `(span_start_tok, dur_start_tok, is_remind, has_explicit_verb)` candidates."""
+    out: list[tuple[int, int, bool, bool]] = []
+    n = len(tokens)
+    for i, tok in enumerate(tokens):
+        w = tok.low
+        # "remind me in/after ..."
+        if w == "remind" and i + 2 < n and tokens[i + 1].low == "me" and tokens[i + 2].low in ("in", "after"):
+            out.append((i, i + 3, True, True))
+            continue
+        # Hindi / Hinglish prefix: "टाइमर लगा दो 5 मिनट का" / "timer laga do 5 minute ka"
+        if (
+            w in _TIMER_NOUNS
+            and i + 1 < n
+            and tokens[i + 1].low
+            in (
+                "लगा",
+                "लगाओ",
+                "लगाना",
+                "लगाइए",
+                "सेट",
+                "laga",
+                "lagao",
+                "lagana",
+                "set",
+            )
+        ):
+            j = i + 2
+            while j < n and tokens[j].low in ("दो", "देना", "दीजिए", "कर", "करो", "do", "kar", "karo"):
+                j += 1
+            span_s = i - 1 if i > 0 and tokens[i - 1].low in ("एक", "ek", "a", "an") else i
+            out.append((span_s, j, False, True))
+            continue
+        # "[set/start [a/an/second]] (timer|alarm) [on] (for|of|in) ..." or "set a timer <duration>"
+        if w in ("timer", "alarm"):
+            span_s = i
+            has_verb = False
+            for back in range(max(0, i - 4), i):
+                if tokens[back].low in _TIMER_VERBS:
+                    if all(
+                        tokens[m].low in ("up", "on", "me", "a", "an", "the", "my", "another", "second", "new")
+                        for m in range(back + 1, i)
+                    ):
+                        span_s = back
+                        has_verb = True
+                        break
+            prep = i + 2 if i + 1 < n and tokens[i + 1].low == "on" else i + 1
+            if prep < n and tokens[prep].low in ("for", "of", "in"):
+                out.append((span_s, prep + 1, False, has_verb))
+            elif has_verb:
+                # "set a timer 5 minutes" or bare "set a timer" (only when no duration preceded `timer`)
+                prev_unit = i > 0 and _read_unit(tokens, i - 1, after_digit=i >= 2 and tokens[i - 2].kind == "num")
+                if not prev_unit:
+                    out.append((span_s, prep, False, True))
+            continue
+    return out
+
+
+def _index_durations(tokens: list[_Tok]) -> tuple[dict[int, tuple[int, int, bool]], dict[int, tuple[int, int, bool]]]:
+    """Index all maximal duration runs in a single linear pass: `(by_start, by_end)`.
+
+    `by_start[s] = (secs, end, dup)` and `by_end[end] = (secs, start, dup)`.
+    """
+    by_start: dict[int, tuple[int, int, bool]] = {}
+    by_end: dict[int, tuple[int, int, bool]] = {}
+    i, n = 0, len(tokens)
+    while i < n:
+        hit = _read_duration(tokens, i)
+        if hit is None:
+            i += 1
+        else:
+            secs, end, dup = hit
+            by_start[i] = (secs, end, dup)
+            by_end.setdefault(end, (secs, i, dup))
+            i = max(i + 1, end)
+    return by_start, by_end
+
+
+_TAIL_SKIP = frozenset(("please", "pls", "plz", "now", "yaar", "na", ".", "!", "?", "।"))
+
+
+def _extract_what_from_span(text: str, tokens: list[_Tok], i: int) -> tuple[str | None, int | None]:
+    """Find `to <subject>` at or after `i` within the same reminder clause (stop at independent actions)."""
+    for idx in range(i, len(tokens)):
+        w = tokens[idx].low
+        if w in (",", ".", "!", "?", ";", "।") or w in _NEW_ACTION_VERBS or _starts_new_timer(tokens, idx):
+            return None, None
+        if w == "to":
+            hit = _extract_what_span(text, tokens, idx)
+            return hit if hit else (None, None)
+    return None, None
+
+
+def _has_overlap(claimed: list[tuple[int, int]], span: tuple[int, int]) -> bool:
+    idx = bisect_left(claimed, span)
+    return (idx > 0 and span[0] < claimed[idx - 1][1]) or (idx < len(claimed) and claimed[idx][0] < span[1])
+
+
+def _claim_span(claimed: list[tuple[int, int]], span: tuple[int, int]) -> bool:
+    idx = bisect_left(claimed, span)
+    if (idx > 0 and span[0] < claimed[idx - 1][1]) or (idx < len(claimed) and claimed[idx][0] < span[1]):
+        return False
+    claimed.insert(idx, span)
+    return True
+
+
+def _unreadable_tail_end(tokens: list[_Tok], start: int) -> int:
+    """Exclusive end index of an unreadable timer tail, leaving independent app/timer commands intact."""
+    end = len(tokens)
+    for idx in range(start, len(tokens)):
+        w = tokens[idx].low
+        if w in (".", "!", "?", ";", "।"):
+            end = idx
+            break
+        if w in _NEW_ACTION_VERBS or _starts_new_timer(tokens, idx):
+            end = idx - 1 if idx > start and tokens[idx - 1].low in _CONNECTORS else idx
+            break
+    return max(start, end)
+
+
+def _match_suffix_triggers(tokens: list[_Tok], dur_by_start: dict[int, tuple[int, int, bool]]) -> list[tuple[int, int]]:
+    """Return `(dur_end_tok, span_end_tok)` where a suffix trigger (`[का] टाइमर`, `timer`, `बाद याद दिला`) sits."""
+    out: list[tuple[int, int]] = []
+    n = len(tokens)
+    for i, tok in enumerate(tokens):
+        w = tok.low
+        if w in _TIMER_NOUNS:
+            # Skip ordinal "a second timer for 5 minutes" when `for <duration>` follows `timer`.
+            if (
+                i >= 2
+                and tokens[i - 1].low == "second"
+                and tokens[i - 2].low in ("a", "the")
+                and i + 2 < n
+                and tokens[i + 1].low in ("for", "of", "in")
+                and i + 2 in dur_by_start
+            ):
+                continue
+            dur_end = i
+            if dur_end > 0 and tokens[dur_end - 1].low in ("एक", "ek", "a", "an"):
+                if dur_end >= 2 and tokens[dur_end - 2].low in ("का", "की", "के", "में", "ka", "ki", "ke", "mein"):
+                    dur_end -= 2
+                elif (
+                    dur_end >= 3
+                    and tokens[dur_end - 2].low in ("लिए", "liye")
+                    and tokens[dur_end - 3].low in ("के", "ke")
+                ):
+                    dur_end -= 3
+            elif dur_end >= 2 and tokens[dur_end - 1].low in ("लिए", "liye") and tokens[dur_end - 2].low in ("के", "ke"):
+                dur_end -= 2
+            elif dur_end > 0 and tokens[dur_end - 1].low in ("का", "की", "के", "में", "ka", "ki", "ke", "mein", "long"):
+                dur_end -= 1
+            span_end = i + 1
+            while span_end < n and tokens[span_end].low in (
+                "लगा",
+                "लगाओ",
+                "लगाना",
+                "लगाइए",
+                "दो",
+                "देना",
+                "दीजिए",
+                "चाहिए",
+                "laga",
+                "lagao",
+                "lagana",
+                "do",
+                "chahiye",
+            ):
+                span_end += 1
+            out.append((dur_end, span_end))
+        elif w in ("बाद", "में", "baad", "mein") and i + 1 < n:
+            j = i + 1
+            if tokens[j].low in ("मुझे", "mujhe") and j + 1 < n:
+                j += 1
+            if (
+                j < n
+                and tokens[j].low in ("याद", "yaad")
+                and j + 1 < n
+                and tokens[j + 1].low.startswith(("दिला", "dila"))
+            ):
+                dur_end = i - 1 if i > 0 and tokens[i - 1].low in ("के", "ke") else i
+                out.append((dur_end, j + 2))
+    return out
+
+
+def _in_question_clause(text: str, char_start: int) -> bool:
+    sent_start = max((text.rfind(sep, 0, char_start) for sep in ".!?;।"), default=-1) + 1
+    return _QUESTION_ABOUT_TIMER.search(text[sent_start:]) is not None
+
+
+def _detect_timers(text: str, *, allow_questions: bool = False) -> list[_TimerMatch]:
+    """Return all non-overlapping timer matches in sentence order."""
+    if len(text) > MAX_DETECT_CHARS or not _HAS_TIMER_TRIGGER.search(text):
+        return []
+    tokens = _tokenize(text)
+    if not tokens:
+        return []
+
+    dur_by_start, dur_by_end = _index_durations(tokens)
+    prefix_triggers = _match_prefix_triggers(tokens)
+    matches: list[_TimerMatch] = []
+    claimed: list[tuple[int, int]] = []
+
+    def add(match: _TimerMatch) -> None:
+        if not allow_questions and _in_question_clause(text, match.span[0]):
+            return
+        if _claim_span(claimed, match.span):
+            matches.append(match)
+
+    # `remind me in/after ...` takes precedence over any timer phrase inside its `to <subject>`.
+    for span_s, dur_s, is_remind, _has_verb in prefix_triggers:
+        if not is_remind:
+            continue
+        if (hit := dur_by_start.get(dur_s)) is not None:
+            secs, dur_end, dup = hit
+            if dup or _tail_has_unparsed_duration(tokens, dur_end):
+                what, what_end = _extract_what_from_span(text, tokens, dur_end)
+                end_char = (
+                    what_end
+                    if what_end is not None
+                    else tokens[max(dur_s, _unreadable_tail_end(tokens, dur_end) - 1)].end
+                )
+                add(_TimerMatch(None, what, True, (tokens[span_s].start, end_char)))
+            else:
+                what_hit = _extract_what_span(text, tokens, dur_end)
+                what, end_char = what_hit if what_hit else (None, tokens[dur_end - 1].end)
+                add(_TimerMatch(secs, what, False, (tokens[span_s].start, end_char)))
+        else:
+            # Also claim unreadable reminder subjects before suffix triggers scan inside `to <subject>`.
+            what, what_end = _extract_what_from_span(text, tokens, dur_s)
+            tail_end = _unreadable_tail_end(tokens, dur_s)
+            end_char = what_end if what_end is not None else tokens[max(dur_s - 1, tail_end - 1)].end
+            add(_TimerMatch(None, what, True, (tokens[span_s].start, end_char)))
+
+    # `remind me to <what> in <duration>` (task-first, #178/#190): match the trailing `in <duration>`
+    # before suffix triggers can hijack a timer mentioned inside `<what>`.
+    n_tok = len(tokens)
+    for i in range(n_tok - 4):
+        if tokens[i].low == "remind" and tokens[i + 1].low == "me" and tokens[i + 2].low == "to":
+            if _has_overlap(claimed, (tokens[i].start, tokens[i + 2].end)):
+                continue
+            sent_end = n_tok
+            for j in range(i + 3, n_tok):
+                if tokens[j].low in (".", "!", "?", ";", "।"):
+                    sent_end = j
+                    break
+            matched_task_first = False
+            for j in range(sent_end - 1, i + 3, -1):
+                if tokens[j].low in _TAIL_SKIP:
+                    continue
+                if (hit := dur_by_start.get(j + 1)) is None and (hit := dur_by_end.get(j + 1)) is None:
+                    continue
+                if (hit := dur_by_end.get(j + 1)) is None:
+                    continue
+                secs, dur_s, dup = hit
+                if dur_s <= i + 3 or tokens[dur_s - 1].low != "in":
+                    continue
+                in_tok = dur_s - 1
+                what = text[tokens[i + 3].start : tokens[in_tok].start].strip(" ,")
+                if not what:
+                    continue
+                if dup or _tail_has_unparsed_duration(tokens, j + 1):
+                    end_char = tokens[max(dur_s, _unreadable_tail_end(tokens, j + 1) - 1)].end
+                    add(_TimerMatch(None, what, True, (tokens[i].start, end_char)))
+                else:
+                    add(_TimerMatch(secs, what, False, (tokens[i].start, tokens[j].end)))
+                matched_task_first = True
+                break
+            if matched_task_first:
+                continue
+
+    # 1. Suffix triggers next (handles "set a 5 minute timer for pasta").
+    for dur_end, span_end in _match_suffix_triggers(tokens, dur_by_start):
+        if dur_end <= 0:
+            continue
+        if (hit := dur_by_end.get(dur_end)) is not None:
+            secs, best_start, dup = hit
+            bad_prefix, span_start_tok = _prefix_has_unparsed_duration(tokens, best_start)
+            span = (tokens[span_start_tok].start, tokens[span_end - 1].end)
+            add(_TimerMatch(None, None, True, span) if bad_prefix or dup else _TimerMatch(secs, None, False, span))
+            continue
+        # No valid duration ended at `dur_end`: if a time unit or clock time sits right before `timer`/`टाइमर`,
+        # the user tried to give a duration before `timer` that we couldn't read ("कुछ मिनट का टाइमर", "7 बजे का अलार्म").
+        prev = tokens[dur_end - 1]
+        if (
+            _read_unit(tokens, dur_end - 1, after_digit=dur_end >= 2 and tokens[dur_end - 2].kind == "num") is not None
+            or prev.low in _DIGIT_ONLY_UNITS
+            or prev.low in ("बजे", "baje", "am", "pm")
+            or prev.kind == "clock"
+        ):
+            clause_s = next(
+                (k + 1 for k in range(dur_end - 1, -1, -1) if tokens[k].low in (",", ";", ".", "!", "?", "।")),
+                0,
+            )
+            add(_TimerMatch(None, None, True, (tokens[clause_s].start, tokens[span_end - 1].end)))
+
+    # 2. Prefix triggers ("set a timer for ...", "टाइमर लगा दो ...").
+    for span_s, dur_s, is_remind, has_verb in prefix_triggers:
+        if is_remind or _has_overlap(claimed, (tokens[span_s].start, tokens[dur_s - 1].end)):
+            continue
+        first_rel = next((t for t in tokens[dur_s:] if t.low not in _TAIL_SKIP), None)
+        if first_rel is None or first_rel.low in (",", ";") or first_rel.low in _CONNECTORS:
+            if has_verb:
+                add(_TimerMatch(None, None, True, (tokens[span_s].start, tokens[dur_s - 1].end)))
+            continue
+        hit = dur_by_start.get(dur_s)
+        if hit is not None:
+            secs, dur_end, dup = hit
+            if dup or _tail_has_unparsed_duration(tokens, dur_end):
+                what, what_end = _extract_what_from_span(text, tokens, dur_end)
+                tail_end = _unreadable_tail_end(tokens, dur_end)
+                end_char = what_end if what_end is not None else tokens[max(dur_s, tail_end - 1)].end
+                add(_TimerMatch(None, what, True, (tokens[span_s].start, end_char)))
+                continue
+            end_char = tokens[dur_end - 1].end
+            while dur_end < len(tokens) and tokens[dur_end].low in (
+                "का",
+                "की",
+                "के",
+                "लिए",
+                "में",
+                "ka",
+                "ki",
+                "ke",
+                "liye",
+                "mein",
+            ):
+                end_char = tokens[dur_end].end
+                dur_end += 1
+            add(_TimerMatch(secs, None, False, (tokens[span_s].start, end_char)))
+            continue
+        # `hit is None`: distinguish "set a timer for twentyish minutes" from "I bought a timer for my kitchen".
+        # Stop at independent action boundaries so "set a timer for foo minutes and open Safari" still opens Safari.
+        end_idx = _unreadable_tail_end(tokens, dur_s)
+        clause = tokens[dur_s:end_idx]
+        if has_verb or _has_duration_clue(clause):
+            what, what_end = _extract_what_from_span(text, tokens, dur_s)
+            end_char = what_end if what_end is not None else (clause[-1] if clause else tokens[dur_s - 1]).end
+            add(_TimerMatch(None, what, True, (tokens[span_s].start, end_char)))
+
+    matches.sort(key=lambda m: m.span[0])
+    return matches
+
+
+def _detect_timer(text: str) -> _TimerMatch | None:
+    matches = _detect_timers(text)
+    return matches[0] if matches else None
+
+
+def _without_timer(text: str, span: tuple[int, int] | None) -> str:
+    return f"{text[: span[0]]}.{text[span[1] :]}" if span else text
 
 
 def needs_app_lookup(text: str) -> bool:
     """Keep directory scans off the normal chat path, including timer-only requests."""
-    return not _NOT_A_REQUEST.search(text) and any(
+    if _NOT_A_REQUEST.search(text.replace("’", "'")):
+        return False
+    tm = _detect_timer(text)
+    cleaned = _without_timer(text, tm.span if tm else None)
+    return any(
         not re.search(r"\b(?:timer|alarm)\b", m.group("app"), re.I)
         for rx in (_OPEN_EN, _OPEN_HI)
-        for m in rx.finditer(text)
+        for m in rx.finditer(cleaned)
     )
 
 
@@ -231,20 +1229,13 @@ def find_app(query: str, apps: dict[str, str]) -> str | None:
     return None
 
 
-def _seconds(n: str, unit: str) -> int:
-    value = float(n) if re.fullmatch(r"\d+(?:\.\d+)?", n) else _NUM_WORDS[n.lower()]
-    u = unit.lower()
-    mult = 1 if u.startswith("sec") else 3600 if u.startswith(("hour", "hr", "ghant")) else 60
-    return int(value * mult) if value <= MAX_TIMER_S else MAX_TIMER_S + 1
-
-
 def label(seconds: int) -> str:
-    """25-minute, 1-hour, 90-second, 1 hour 30 minute (for "a … timer")."""
+    """25-minute, 1-hour, 90-second, 1-hour 30-minute (for "a … timer")."""
     h, rem = divmod(seconds, 3600)
     m, s = divmod(rem, 60)
     if seconds < 60:
         return f"{s}-second"
-    parts = ([f"{h}-hour"] if h else []) + ([f"{m}-minute"] if m else []) + ([f"{s}-second"] if s and not h else [])
+    parts = ([f"{h}-hour"] if h else []) + ([f"{m}-minute"] if m else []) + ([f"{s}-second"] if s else [])
     return " ".join(parts)
 
 
@@ -281,39 +1272,20 @@ _COMPOUND_HM = r"(\d{1,3})\s*(?:hours?|hrs?)\s+(?:and\s+)?(\d{1,3})\s*min(?:ute)
 
 def _extract_duration(text: str) -> tuple[int | None, str | None, tuple[int, int] | None]:
     """Extract a timer duration (in seconds), optional 'to <what>' label, and matched span from `text`."""
-    # Check outer "remind me" forms before generic timer/alarm patterns so a timer mentioned inside the
-    # task label never hijacks the reminder's duration or drops its label.
-    if m := re.search(rf"\bremind me in\s+{_COMPOUND_HM}(?:\s+to\s+(?P<what>[^.!?]{{1,60}}))?", text, re.I):
-        what = (m.group("what") or "").strip(" ,") or None
-        return int(m[1]) * 3600 + int(m[2]) * 60, what, m.span()
-    if m := _TIMER[0].search(text):
-        what = (m.group("what") or "").strip(" ,") or None
-        return _seconds(m.group("n"), m.group("unit")), what, m.span()
-    if m := re.search(rf"\bremind me to\s+(?P<what>[^.!?]{{1,60}})\s+in\s+{_COMPOUND_HM}\b", text, re.I):
-        what = (m.group("what") or "").strip(" ,") or None
-        return int(m[2]) * 3600 + int(m[3]) * 60, what, m.span()
-    if m := _TIMER[1].search(text):
-        what = (m.group("what") or "").strip(" ,") or None
-        return _seconds(m.group("n"), m.group("unit")), what, m.span()
-    if m := re.search(
-        r"(?<![\d.])(\d{1,6})\s*(सेकंड|मिनट|घंटे|घंटा)\s*(?:का |की |के |वाले |वाला )?(?:टाइमर|अलार्म|बाद याद दिला)", text
-    ):
-        return int(m[1]) * {"सेकंड": 1, "मिनट": 60, "घंटे": 3600, "घंटा": 3600}[m[2]], None, m.span()
-    if m := re.search(rf"\b(?:timer for\s+)?{_COMPOUND_HM}\b", text, re.I):
-        if re.search(r"\b(?:timer|alarm)\b", text, re.I):
-            what = None
-            if tail := re.match(r"\s+to ([^.!?]{1,60})", text[m.end() :], re.I):
-                what = tail[1].strip()
-            return int(m[1]) * 3600 + int(m[2]) * 60, what, m.span()
-    if m := _HALF_HOUR.search(text):
-        return 1800, None, m.span()
-    for rx in _TIMER[2:]:
-        if m := rx.search(text):
-            what = (m.groupdict().get("what") or "").strip(" ,") or None
-            return _seconds(m.group("n"), m.group("unit")), what, m.span()
-    # Also match standalone duration right before "wala/wale/ka/ki/ke timer" or "for X minutes"
-    if m := re.search(rf"\b{_N}[\s-]*{_UNIT}\s+(?:(?:wala|wale|wali|ka|ki|ke)\s+)?(?:timer|alarm)s?\b", text, re.I):
-        return _seconds(m.group("n"), m.group("unit")), None, m.span()
+    matches = _detect_timers(text, allow_questions=True)
+    if matches:
+        tm = matches[0]
+        if not tm.unreadable and tm.seconds is not None:
+            return tm.seconds, tm.what, tm.span
+    # Also allow bare duration right before "wala/wale/ka/ki/ke timer" inside status/cancel questions.
+    tokens = _tokenize(text)
+    if tokens:
+        by_start, _ = _index_durations(tokens)
+        if by_start:
+            s = min(by_start)
+            secs, end, dup = by_start[s]
+            if not dup and secs > 0:
+                return secs, None, (tokens[s].start, tokens[end - 1].end)
     return None, None, None
 
 
@@ -329,7 +1301,7 @@ def _extract_timer_target(text: str) -> dict:
     # Check "timer for <label>" / "timer to <label>" (when <label> is not a duration)
     if m := re.search(r"\b(?:timer|alarm)\s+(?:for|to)\s+([^.!?।]{1,50})", text, re.I):
         cand = m.group(1).strip(" .,!?।")
-        if cand and not re.match(rf"^(?:half an? hour|{_N}\s*{_UNIT})\b", cand, re.I):
+        if cand and _read_duration(_tokenize(cand), 0) is None:
             cleaned = _strip_edge_stopwords(cand)
             if cleaned:
                 args["label"] = cleaned
@@ -346,14 +1318,18 @@ def _extract_timer_target(text: str) -> dict:
     ):
         cand = _strip_edge_stopwords(m.group(1))
         if cand:
-            tokens = [w for w in re.split(r"[\s-]+", cand) if w]
+            words = [w for w in re.split(r"[\s-]+", cand) if w]
             non_dur = [
                 w
-                for w in tokens
-                if w.lower() not in _LABEL_STOPWORDS
+                for w in words
+                if (low := w.lower()) not in _LABEL_STOPWORDS
                 and not re.fullmatch(r"\d+(?:\.\d+)?", w)
-                and w.lower() not in _NUM_WORDS
-                and not re.fullmatch(_UNIT, w, re.I)
+                and low not in _HI_NUMS
+                and low not in _EN_ONES
+                and low not in _EN_TENS
+                and low not in _UNITS
+                and low not in _DIGIT_ONLY_UNITS
+                and low not in ("half", "quarter", "hundred", "thousand")
             ]
             if non_dur:
                 args["label"] = cand
@@ -363,11 +1339,16 @@ def _extract_timer_target(text: str) -> dict:
 def countdown_reply(text: str) -> str | None:
     """Only accept a duration alone in response to a timer clarification."""
     value = text.strip().rstrip(" .!?।")
-    if m := re.fullmatch(rf"(?:in |after |for )?{_N}\s*{_UNIT}(?: please| from now| baad)?", value, re.I):
-        return f"timer for {m['n']} {m['unit']}"
-    if m := re.fullmatch(r"(\d+)\s*(सेकंड|मिनट|घंटे|घंटा)(?: बाद| में)?", value):
-        return f"{m[1]} {m[2]} का टाइमर"
-    return None
+    inner = re.sub(r"^(?:in|after|for)\s+", "", value, flags=re.I)
+    inner = re.sub(r"\s+(?:please|pls|from now|baad|mein|बाद|में)$", "", inner, flags=re.I).strip()
+    if not inner:
+        return None
+    tokens = _tokenize(inner)
+    hit = _read_duration(tokens, 0)
+    if hit is None or hit[1] != len(tokens) or hit[2]:
+        return None
+    has_hi = any("\u0900" <= ch <= "\u097f" for ch in value)
+    return f"{inner} का टाइमर" if has_hi else f"timer for {inner}"
 
 
 def detect(text: str, apps: dict[str, str] | None = None, timers: int = 0) -> Detected:
@@ -376,7 +1357,7 @@ def detect(text: str, apps: dict[str, str] | None = None, timers: int = 0) -> De
     if (
         not text.strip()
         or _NOT_A_REQUEST.search(text.replace("’", "'"))
-        or re.search(r"बंद मत|मत (?:कर|लगा)|(?:nahi|nahin|mat) (?:kar(?:o|do|\s+do)|lagao)", text, re.I)
+        or re.search(r"बंद मत|(?:नहीं|मत)\s*(?:कर|लगा)|(?:nahi|nahin|mat)\s+(?:kar(?:\s+do|\w*)|laga\w*)", text, re.I)
     ):
         return out
     # Timers first: "start a 25 minute timer" is a timer, not an app called "a 25 minute timer".
@@ -399,16 +1380,37 @@ def detect(text: str, apps: dict[str, str] | None = None, timers: int = 0) -> De
             if timers
             else "(They asked about a timer, but none is running. Tell them briefly.)"
         )
-    else:
-        seconds, what, _ = _extract_duration(text)
-        if seconds is not None and not what:
-            if m := re.search(r"\b(?:timer|alarm)\s+for\s+([^.!?।]{1,50})", text, re.I):
-                cand = m.group(1).strip(" .,!?।")
-                if cand and not re.match(rf"^(?:half an? hour|{_N}\s*{_UNIT})\b", cand, re.I):
-                    what = cand
+    elif timer_matches := _detect_timers(text):
+        tm = timer_matches[0]
+        out.timer_span = tm.span
+        if tm.unreadable:
+            out.asks_delay = True
+            out.delay_subject = tm.what or ""
+            out.notes.append(
+                "(No timer was set because you couldn't read the full duration they asked for. "
+                "Ask how long they want the timer for instead of guessing part of it.)"
+            )
+        else:
+            seconds, what = tm.seconds, tm.what
+            if seconds is not None and not what:
+                if m := re.search(r"\b(?:timer|alarm)\s+for\s+([^.!?।]{1,50})", text, re.I):
+                    if m.start(1) >= tm.span[1]:
+                        cand = m.group(1).strip(" .,!?।")
+                        if cand and _read_duration(_tokenize(cand), 0) is None:
+                            what = cand
+        if len(timer_matches) > 1:
+            out.notes.append(
+                "(They also asked for another timer in the same message, which was ignored — "
+                "only one timer can be set per message. Mention it briefly.)"
+            )
     if seconds is not None:
-        if not 1 <= seconds <= MAX_TIMER_S:
+        if seconds > MAX_TIMER_S:
             out.notes.append("(They asked for a timer you can't set: up to 24 hours only. Tell them briefly.)")
+        elif seconds < 1:
+            out.notes.append(
+                "(They asked for a timer under 1 second; timers must be between 1 second and 24 hours. "
+                "Tell them briefly.)"
+            )
         else:
             about = f" to {what}" if what else ""
             out.calls.append(
@@ -423,20 +1425,21 @@ def detect(text: str, apps: dict[str, str] | None = None, timers: int = 0) -> De
                 f"(Already done: a {label(seconds)} timer{about} is running for them, and you'll tell them when "
                 "it rings. Mention it in a few words.)"
             )
-    if not seconds and re.search(r"\bremind me (?:to|about|at|tomorrow)\b", text, re.I):
+    if not seconds and not out.asks_delay and re.search(r"\bremind me (?:to|about|at|on|tomorrow)\b", text, re.I):
+        out.asks_delay = True
         out.notes.append(
             "(No reminder was created. You can only set a countdown of up to 24 hours while the app runs. "
             "Ask how many minutes or hours from now.)"
         )
     if re.search(r"\b(?:weather|forecast|mausam)\b|मौसम", text, re.I):
         out.notes.append("(No live weather data is available. Say so without guessing the conditions.)")
-    # A reminder label can contain a request for later ("remind me in 5 minutes to open Safari").
-    # It is never an instruction to start that app now.
-    if reminder := re.search(r"\bremind me\b|\b(?:set|add|schedule|create) (?:a )?reminder\b", text, re.I):
-        text = text[: reminder.start()]
+    # A reminder label or timer phrase is never an instruction to open an app right now.
+    scan_text = _without_timer(text, out.timer_span)
+    if reminder := re.search(r"\bremind me\b|\b(?:set|add|schedule|create) (?:a )?reminder\b", scan_text, re.I):
+        scan_text = scan_text[: reminder.start()]
     apps = installed_apps() if apps is None else apps
     for rx in (_OPEN_EN, _OPEN_HI):
-        for m in rx.finditer(text):
+        for m in rx.finditer(scan_text):
             query = m.group("app")
             if re.search(r"\b(?:timer|alarm)\b", query, re.I):
                 continue
@@ -447,12 +1450,13 @@ def detect(text: str, apps: dict[str, str] | None = None, timers: int = 0) -> De
                     f"(Waiting for their OK: {name} opens once they click Allow in the confirm dialog on their "
                     f"screen. That dialog is only for {name}. Tell them in a few words; don't say it's open yet.)"
                 )
-            elif not name and rx is _OPEN_EN and len(text.split()) <= 8 and _ASKS_TO_OPEN.match(text):
+            elif not name and rx is _OPEN_EN and len(scan_text.split()) <= 8 and _ASKS_TO_OPEN.match(scan_text):
                 out.notes.append(
                     f'(They asked you to open "{query.strip()}", but no app by that name is installed on this Mac. '
                     "Tell them briefly and ask which app they mean.)"
                 )
     if len(out.notes) > 1:  # small models mention one and forget the rest unless told there are several
+        out.multi_note = True
         items = " ".join(f"{i}) {n.strip('()')}" for i, n in enumerate(out.notes, 1))
         out.notes = [f"(They asked for {len(out.notes)} things; mention each one, briefly: {items})"]
     return out

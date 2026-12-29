@@ -59,7 +59,14 @@ def answer(
 ) -> str | None:
     """Use only completed call results. Never turn a detected intention into a success claim."""
     s = standalone(text)
-    if not s or re.search(r"\b(?:and|then|also|aur|but|or|instead|don't|never)\b|[;?!]| और | मत ", s):
+    # "5 minutes and 30 seconds" / "an hour and a half" use `and`/`और` inside one timer duration, not a second clause.
+    check = standalone(f"{text[: found.timer_span[0]]} {text[found.timer_span[1] :]}") if found.timer_span else s
+    if not s or re.search(r"\b(?:and|then|also|aur|but|or|instead|don't|never)\b|[;?!]| और | मत ", check):
+        return None
+    if found.calls and len(found.calls) == 1 and (subj := found.calls[0].args.get("label")):
+        if re.search(r"\b(?:and|then|also|aur|but|or|instead|don't|never)\b|[;?!]| और | मत ", subj.lower()):
+            return None
+    if re.search(r"[;?!]|\b(?:don't|never)\b| मत ", s):
         return None
     hindi = language == "hi" or (language == "hinglish" and has_devanagari(text))
     mixed = language == "hinglish" and not hindi
@@ -68,7 +75,7 @@ def answer(
         return hi if hindi else hinglish if mixed else en
 
     if found.calls:
-        if len(found.calls) != 1 or result is None:
+        if len(found.calls) != 1 or result is None or found.multi_note:
             return None
         call = found.calls[0]
         if call.tool == "timer.status" and "timers" in result:
@@ -141,9 +148,17 @@ def answer(
                 f"Timer shuru ho gaya. {dur} baad yaad dilaungi.",
             )
         return None
+    if found.asks_delay and not found.multi_note and len(found.notes) <= 1:
+        return say(
+            "How long should I set the timer for?",
+            "कितनी देर का टाइमर लगाऊँ?",
+            "Kitni der ka timer lagaun?",
+        )
     if _WEATHER.fullmatch(s):
         return say("I can't check live weather.", "मौसम की ताज़ा जानकारी नहीं है।", "Live weather available nahi hai.")
-    if _REMINDER.match(s) or re.search(r"(?:मुझे )?(?:reminder|रिमाइंडर) चाहिए$|reminder chahiye$", s):
+    if not found.multi_note and (
+        _REMINDER.match(s) or re.search(r"(?:मुझे )?(?:reminder|रिमाइंडर) चाहिए$|reminder chahiye$", s)
+    ):
         found.asks_delay = True
         return say(
             "How long from now? I can set a timer for up to 24 hours while Hikari stays open.",
