@@ -165,15 +165,6 @@ _NEW_ACTION_VERBS = frozenset(
     ).split()
 )
 
-_CANCEL_TIMER = re.compile(r"\b(?:cancel|stop|clear|turn off|band karo)\b.{0,20}\b(?:timer|alarm)s?\b", re.I)
-_N = r"(?P<n>\d+(?:\.\d+)?|" + "|".join(sorted(_NUM_WORDS, key=len, reverse=True)) + ")"
-_UNIT = r"(?P<unit>sec(?:ond)?s?|min(?:ute)?s?|mins?|hours?|hrs?|ghante?|minat)"
-_TIMER = [
-    re.compile(rf"\b{_N}[\s-]*{_UNIT}\s+(?:(?:ka|ki|ke|long)\s+)?(?:timer|alarm)\b", re.IGNORECASE),
-    re.compile(rf"\b(?:timer|alarm)\s+(?:for|of|in)\s+{_N}\s*{_UNIT}\b", re.IGNORECASE),
-    re.compile(rf"\bremind me in\s+{_N}\s*{_UNIT}(?:\s+to\s+(?P<what>[^.!?]{{1,60}}))?", re.IGNORECASE),
-]
-_HALF_HOUR = re.compile(r"\bhalf an? hour\s+(?:timer|alarm)\b|\b(?:timer|alarm)\s+for\s+half an? hour\b", re.I)
 _CANCEL_TIMER = re.compile(
     r"\b(?:cancel|stop|clear|turn off|band karo)\b.{0,20}\b(?:timer|alarm)s?\b"
     r"|\b(?:timer|alarm)s?\s+(?:band|cancel|stop|clear)\s+kar(?:o|do|\s+do)\b",
@@ -1085,11 +1076,7 @@ def detect(text: str, apps: dict[str, str] | None = None, timers: int = 0) -> De
     if (
         not text.strip()
         or _NOT_A_REQUEST.search(text.replace("’", "'"))
-<<<<<<< HEAD
-        or re.search(r"बंद मत|(?:नहीं|मत)\s*(?:कर|लगा)|(?:nahi|nahin|mat)\s+(?:kar\w*|laga\w*)", text, re.I)
-=======
-        or re.search(r"बंद मत|मत (?:कर|लगा)|(?:nahi|nahin|mat) (?:kar(?:o|do|\s+do)|lagao)", text, re.I)
->>>>>>> main
+        or re.search(r"बंद मत|(?:नहीं|मत)\s*(?:कर|लगा)|(?:nahi|nahin|mat)\s+(?:kar(?:\s+do|\w*)|laga\w*)", text, re.I)
     ):
         return out
     # Timers first: "start a 25 minute timer" is a timer, not an app called "a 25 minute timer".
