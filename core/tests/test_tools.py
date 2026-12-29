@@ -637,8 +637,15 @@ def test_pr187_review_edge_cases():
     assert mixed.asks_delay and mixed.multi_note
     assert answer("set a timer for foo minutes and tell me the weather", "en", mixed) is None
 
-    # Minor 4: Shorthand unit following a word fraction prevents merging onto the previous unit.
-    assert calls("set a timer for 1 hour and a half s")[0] == []
+    # Minor 4: Shorthand unit following a word fraction or duration prevents silent truncation.
+    for shorthand_bad in (
+        "set a timer for 1 hour and a half s",
+        "set a timer for 1 hour 30m s",
+        "1 hour and a half s timer",
+        "1 hour and a half m timer",
+    ):
+        d_shorthand = detect(shorthand_bad, APPS)
+        assert d_shorthand.calls == [] and d_shorthand.asks_delay, shorthand_bad
     assert calls("set a timer for 1 hour and 1/2 m")[0] == [("timer.set", "read", {"seconds": 3630})]
 
     # Minor 5: Unknown non-whitespace characters inside a duration are not silently discarded.
@@ -673,3 +680,27 @@ def test_pr187_review_edge_cases():
     multi2 = detect("set a timer for 1 minute and a half, set a 10 minute timer", APPS)
     assert [(c.tool, c.args) for c in multi2.calls] == [("timer.set", {"seconds": 90})]
     assert multi2.multi_note and "another timer" in multi2.notes[0]
+    assert answer("set a timer for 1 minute and a half, set a 10 minute timer", "en", multi2, {"seconds": 90}) is None
+
+    # Round-2 review fixes:
+    # - Comma-separated multi-note reminder defers instead of returning reminder prompt.
+    rem_weather = detect("remind me in foo minutes, tell me the weather", APPS)
+    assert rem_weather.asks_delay and rem_weather.multi_note
+    assert answer("remind me in foo minutes, tell me the weather", "en", rem_weather) is None
+
+    # - Clean reminder stays within its clause and does not swallow later `to <action>`.
+    rem_clause = detect("remind me in 5 minutes, I need to open Safari", APPS)
+    assert [(c.tool, c.args) for c in rem_clause.calls] == [
+        ("timer.set", {"seconds": 300}),
+        ("open_app", {"app": "Safari"}),
+    ]
+
+    # - Malformed reminder stops at independent action boundaries so Safari is preserved.
+    rem_bad_action = detect("remind me in 1 minute and foo seconds, open Safari", APPS)
+    assert rem_bad_action.asks_delay and rem_bad_action.delay_subject == ""
+    assert [(c.tool, c.args) for c in rem_bad_action.calls] == [("open_app", {"app": "Safari"})]
+
+    # - Unreadable reminder claims `to <subject>` before suffix timers run.
+    rem_nested = detect("remind me in foo minutes to set a 10 minute timer", APPS)
+    assert rem_nested.calls == [] and rem_nested.asks_delay
+    assert rem_nested.delay_subject == "set a 10 minute timer"
