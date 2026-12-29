@@ -67,6 +67,48 @@ def test_timers():
     assert label(1500) == "25-minute" and label(5400) == "1-hour 30-minute" and label(45) == "45-second"
 
 
+def test_task_first_reminders():
+    """Issue #178: 'remind me to <what> in <duration>' sets a labelled countdown timer."""
+    for text, expected_s, expected_label in (
+        ("remind me in 20 minutes to drink water", 1200, "drink water"),
+        ("remind me to drink water in 20 minutes", 1200, "drink water"),
+        ("remind me to call mom in 5 minutes", 300, "call mom"),
+        ("Can you remind me to drink water in 20 minutes?", 1200, "drink water"),
+        ("remind me to put the cake in the oven in 20 minutes", 1200, "put the cake in the oven"),
+        ("remind me to call mom, in 5 minutes", 300, "call mom"),
+        ("remind me to stretch in ten mins", 600, "stretch"),
+        ("remind me to stand up in 1.5 hours", 5400, "stand up"),
+        ("remind me to blink in 30sec", 30, "blink"),
+        ("remind me to drink water in an hour", 3600, "drink water"),
+        ("remind me to open Safari in 2 minutes", 120, "open Safari"),
+        ("remind me to check the timer in 5 minutes", 300, "check the timer"),
+        ("remind me to set a 10 minute timer in 5 minutes", 300, "set a 10 minute timer"),
+        ("remind me in 5 minutes to drink water in 20 minutes", 300, "drink water in 20 minutes"),
+    ):
+        found, _ = calls(text, timers=1)
+        assert found == [("timer.set", "read", {"seconds": expected_s, "label": expected_label})], text
+
+    # Wall-clock times, missing units, vague times, and sentence boundaries still ask for a countdown length.
+    for text in (
+        "remind me to call mom at 5",
+        "remind me to call mom at 5 pm",
+        "remind me to call mom tomorrow",
+        "remind me to drink water in the morning",
+        "remind me to drink water in a few minutes",
+        "remind me to drink water in 20",
+        "Remind me to rest. Meet me in 5 minutes",
+    ):
+        found, notes = calls(text)
+        assert found == [], text
+        assert "No reminder was created" in notes[0], text
+
+    # Over-limit countdown and negation behave like other timer requests.
+    found, notes = calls("remind me to drink water in 30 hours")
+    assert found == [] and "24 hours" in notes[0]
+    assert calls("don't remind me to drink water in 20 minutes")[0] == []
+    assert calls("remind me to drink water in 2 hoursly")[0] == []
+
+
 def test_find_app():
     assert find_app("visual studio", APPS) == "Visual Studio Code"
     assert find_app("the Finder", APPS) == "Finder"

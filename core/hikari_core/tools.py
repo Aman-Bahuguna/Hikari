@@ -87,9 +87,10 @@ _NUM_WORDS = {
 _N = r"(?P<n>\d+(?:\.\d+)?|" + "|".join(sorted(_NUM_WORDS, key=len, reverse=True)) + ")"
 _UNIT = r"(?P<unit>sec(?:ond)?s?|min(?:ute)?s?|mins?|hours?|hrs?|ghante?|minat)"
 _TIMER = [
+    re.compile(rf"\bremind me in\s+{_N}\s*{_UNIT}(?:\s+to\s+(?P<what>[^.!?]{{1,60}}))?", re.IGNORECASE),
+    re.compile(rf"\bremind me to\s+(?P<what>[^.!?]{{1,60}}?)\s+in\s+{_N}\s*{_UNIT}\b", re.IGNORECASE),
     re.compile(rf"\b{_N}[\s-]*{_UNIT}\s+(?:(?:ka|ki|ke|long)\s+)?(?:timer|alarm)\b", re.IGNORECASE),
     re.compile(rf"\b(?:timer|alarm)\s+(?:for|of|in)\s+{_N}\s*{_UNIT}\b", re.IGNORECASE),
-    re.compile(rf"\bremind me in\s+{_N}\s*{_UNIT}(?:\s+to\s+(?P<what>[^.!?]{{1,60}}))?", re.IGNORECASE),
 ]
 _HALF_HOUR = re.compile(r"\bhalf an? hour\s+(?:timer|alarm)\b|\b(?:timer|alarm)\s+for\s+half an? hour\b", re.I)
 _CANCEL_TIMER = re.compile(
@@ -104,6 +105,7 @@ _SET_TIMER_INTENT = re.compile(
     r"\b(?:set|start|create|add|put|make|schedule|begin)\s+(?:me\s+|up\s+|on\s+)?"
     r"(?:a\s+|an\s+|another\s+|new\s+)?(?:[\w\s-]{0,30}\s+)?(?:timer|alarm)\b"
     r"|\bremind me in\b"
+    rf"|\bremind me to\s+[^.!?]{{1,60}}?\s+in\s+{_N}\s*{_UNIT}\b"
     r"|\b(?:timer|alarm)\s+(?:laga(?:o|\s+do)?|set\s+kar(?:o|\s+do)?|shuru\s+kar(?:o|\s+do)?|chalu\s+kar(?:o|\s+do)?)\b"
     r"|(?:टाइमर|अलार्म)\s*(?:लगा(?:ओ|\s*दो)?|सेट\s*कर(?:ो|\s*दो)?|शुरू\s*कर(?:ो|\s*दो)?|चालू\s*कर(?:ो|\s*दो)?)"
     r"|बाद याद दिला"
@@ -294,7 +296,7 @@ def _extract_duration(text: str) -> tuple[int | None, str | None, tuple[int, int
         return 1800, None, m.span()
     for rx in _TIMER:
         if m := rx.search(text):
-            what = (m.groupdict().get("what") or "").strip() or None
+            what = (m.groupdict().get("what") or "").strip(" ,") or None
             return _seconds(m.group("n"), m.group("unit")), what, m.span()
     # Also match standalone duration right before "wala/wale/ka/ki/ke timer" or "for X minutes"
     if m := re.search(rf"\b{_N}[\s-]*{_UNIT}\s+(?:(?:wala|wale|wali|ka|ki|ke)\s+)?(?:timer|alarm)s?\b", text, re.I):
