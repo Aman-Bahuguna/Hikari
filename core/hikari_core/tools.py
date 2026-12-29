@@ -790,16 +790,30 @@ def _prefix_has_unparsed_duration(tokens: list[_Tok], dur_start: int) -> tuple[b
             tok_idx = clause_start + offset
             if (
                 _looks_like_unparsed_number(tok)
-                or tok.low in _DIGIT_ONLY_UNITS
                 or _read_unit(tokens, tok_idx, after_digit=tok_idx > 0 and tokens[tok_idx - 1].kind == "num")
                 is not None
             ):
                 return True, clause_start + verb_pos
         return False, clause_start + verb_pos
 
-    # No verb before `<DURATION> timer`: allow only polite/conversational lead words, not stray garbled words.
-    if any(t.low not in _POLITE_LEAD for t in before):
-        return True, clause_start
+    # No verb before `<DURATION> timer`: refuse only when words before the number look like an unreadable
+    # number or time unit (ordinary words like 'bhai', 'quick', 'another', 'turn on' are allowed).
+    for offset, tok in enumerate(before):
+        if tok.low in ("a", "an", "ek", "एक"):
+            continue
+        tok_idx = clause_start + offset
+        # English verb "do" ("let's do a 25 minute timer", "can you do a 5 minute timer") is not Hindi "do" (2).
+        if (
+            tok.low == "do"
+            and tok_idx + 1 < len(tokens)
+            and tokens[tok_idx + 1].low in ("a", "an", "the", "my", "another", "quick")
+        ):
+            continue
+        if (
+            _looks_like_unparsed_number(tok)
+            or _read_unit(tokens, tok_idx, after_digit=tok_idx > 0 and tokens[tok_idx - 1].kind == "num") is not None
+        ):
+            return True, clause_start
     return False, clause_start
 
 
@@ -1378,6 +1392,12 @@ def detect(text: str, apps: dict[str, str] | None = None, timers: int = 0) -> De
             )
         else:
             seconds, what = tm.seconds, tm.what
+            if seconds is not None and not what:
+                if m := re.search(r"\b(?:timer|alarm)\s+for\s+([^.!?।]{1,50})", text, re.I):
+                    if m.start(1) >= tm.span[1]:
+                        cand = m.group(1).strip(" .,!?।")
+                        if cand and _read_duration(_tokenize(cand), 0) is None:
+                            what = cand
         if len(timer_matches) > 1:
             out.notes.append(
                 "(They also asked for another timer in the same message, which was ignored — "

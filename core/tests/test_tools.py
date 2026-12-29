@@ -720,7 +720,7 @@ def test_compound_fractional_and_multilingual_timers():
         ("set a timer for 2.3 minutes", 138, None),
         # Disambiguation: ordinal "second", trailing purpose, earlier clause duration, 24h boundary
         ("set a second timer for 5 minutes", 300, None),
-        ("set a 5 minute timer for pasta", 300, None),
+        ("set a 5 minute timer for pasta", 300, "pasta"),
         ("I studied for 2 hours, now set a 10 minute timer", 600, None),
         ("put a timer on for 1 minute 30 seconds", 90, None),
         ("set a timer for 24 hours", 86400, None),
@@ -1007,6 +1007,24 @@ def test_pr187_review_edge_cases():
     # #8: Oversized pasted messages are bounded on the event loop.
     huge_msg = "hello " * 2000 + "set a 5 minute timer"
     assert detect(huge_msg, APPS).calls == []
+
+    # JayDev-27 #1/#2/#3 follow-up: ordinary leading words, timer labels, and task-first compound reminders.
+    for text, expected_s in (
+        ("bhai 5 minute ka timer laga do", 300),
+        ("tum 5 minute ka timer laga do", 300),
+        ("ab 5 minute ka timer laga do", 300),
+        ("kya tum 5 minute ka timer laga sakti ho?", 300),
+        ("I'd like a 5 minute timer", 300),
+        ("let's do a 25 minute timer", 1500),
+        ("turn on a 5 minute timer", 300),
+        ("another 5 minute timer", 300),
+        ("quick 5 minute timer", 300),
+    ):
+        assert calls(text)[0] == [("timer.set", "read", {"seconds": expected_s})], text
+    assert calls("set a 10 minute timer for tea")[0] == [("timer.set", "read", {"seconds": 600, "label": "tea"})]
+    assert calls("remind me to stretch in 1 minute 30 seconds")[0] == [
+        ("timer.set", "read", {"seconds": 90, "label": "stretch"})
+    ]
 
 
 @pytest.mark.parametrize(
