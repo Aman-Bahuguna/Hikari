@@ -84,7 +84,7 @@ def answer(
                 f"Timer shuru ho gaya. {dur} baad yaad dilaungi.",
             )
         return None
-    if found.asks_delay and len(found.notes) <= 1:
+    if found.asks_delay and not found.multi_note and len(found.notes) <= 1:
         return say(
             "How long should I set the timer for?",
             "कितनी देर का टाइमर लगाऊँ?",

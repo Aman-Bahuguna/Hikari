@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import re
 import uuid
 from dataclasses import dataclass, field
@@ -78,7 +79,8 @@ _ASKS_TO_OPEN = re.compile(
 )
 _NOT_A_REQUEST = re.compile(r"\b(?:don'?t|do not|never|didn'?t|did you|have you|why did)\b", re.IGNORECASE)
 _QUESTION_ABOUT_TIMER = re.compile(
-    r"^\W*(?:what|why|how|when|where|who|which|is|are|was|were|do|does)\b"
+    r"^\W*(?:what|why|how|when|where|who|which|is|are|was|were|does)\b"
+    r"|^\W*do\s+(?:you|i|we|they|my|the|any|timers?|alarms?)\b"
     r"|^\W*(?:क्या\s+(?:मेरा|कोई|टाइमर)|कितना|कितनी|कितने|कब)\b",
     re.IGNORECASE,
 )
@@ -91,6 +93,7 @@ _TOKEN_RX = re.compile(
     r"|(?P<num>\d+(?:\.\d+)?)"
     r"|(?P<word>[a-zA-Z\u0900-\u0963\u0970-\u097f]+)"
     r"|(?P<punct>[,;&+/.!?।:-])"
+    r"|(?P<other>\S)"
 )
 
 _EN_ONES = {
@@ -181,6 +184,7 @@ class Detected:
     asks_delay: bool = False
     delay_subject: str | None = None
     timer_span: tuple[int, int] | None = None  # slice of `text` consumed by the timer request, if any
+    multi_note: bool = False  # True when `notes` was merged from more than one finding
     reply: str | None = None  # filled by the hub only after the action has an outcome
 
 
@@ -300,12 +304,51 @@ def _read_word_fraction(tokens: list[_Tok], i: int) -> tuple[float, int] | None:
     return val, j
 
 
+def _parse_frac(raw: str) -> float | None:
+    try:
+        num_s, den_s = raw.split("/", 1)
+        den = int(den_s)
+        if den <= 0:
+            return None
+        val = int(num_s) / den
+        return val if math.isfinite(val) else None
+    except (ValueError, ZeroDivisionError, OverflowError):
+        return None
+
+
+def _parse_num(raw: str) -> float | None:
+    try:
+        val = float(raw)
+        return val if math.isfinite(val) else None
+    except (ValueError, OverflowError):
+        return None
+
+
+def _read_hi_scale(tokens: list[_Tok], i: int) -> tuple[float, int] | None:
+    """Return `(multiplier, next_index)` for Hindi/Hinglish scale words (`सौ`/`sau`, `हज़ार`/`hazaar`)."""
+    if i >= len(tokens) or tokens[i].kind != "word":
+        return None
+    w = tokens[i].low
+    if w in ("सौ", "sau"):
+        return 100.0, i + 1
+    if w in ("हज़ार", "हजार", "hazar", "hazaar"):
+        return 1000.0, i + 1
+    return None
+
+
 def _read_simple_base_number(tokens: list[_Tok], i: int) -> tuple[float, int] | None:
     if i >= len(tokens):
         return None
     if tokens[i].kind == "num":
-        return min(float(tokens[i].low), MAX_TIMER_S + 1), i + 1
+        val = _parse_num(tokens[i].low)
+        if val is None:
+            return None
+        if sc := _read_hi_scale(tokens, i + 1):
+            return val * sc[0], sc[1]
+        return val, i + 1
     if (v := _HI_NUMS.get(tokens[i].low)) is not None:
+        if v < 100 and (sc := _read_hi_scale(tokens, i + 1)):
+            return float(v) * sc[0], sc[1]
         return float(v), i + 1
     if en := _read_en_int(tokens, i):
         return float(en[0]), en[1]
@@ -320,14 +363,13 @@ def _read_mixed_tail(tokens: list[_Tok], i: int) -> tuple[float, int] | None:
     """`... and a half` / `... and 1/2` immediately before a unit (`one and a half hours`, `1 1/2 mins`)."""
     n = len(tokens)
     if i < n and tokens[i].kind == "frac":
-        num, den = tokens[i].low.split("/")
-        if _unit_follows(tokens, i + 1, after_digit=True):
-            return int(num) / int(den), i + 1
+        if (fv := _parse_frac(tokens[i].low)) is not None and _unit_follows(tokens, i + 1, after_digit=True):
+            return fv, i + 1
     if i < n and tokens[i].low == "and":
-        if i + 1 < n and tokens[i + 1].kind == "frac" and _unit_follows(tokens, i + 2, after_digit=True):
-            num, den = tokens[i + 1].low.split("/")
-            return int(num) / int(den), i + 2
-        if (wf := _read_word_fraction(tokens, i + 1)) and _unit_follows(tokens, wf[1]):
+        if i + 1 < n and tokens[i + 1].kind == "frac":
+            if (fv := _parse_frac(tokens[i + 1].low)) is not None and _unit_follows(tokens, i + 2, after_digit=True):
+                return fv, i + 2
+        if (wf := _read_word_fraction(tokens, i + 1)) and _unit_follows(tokens, wf[1], after_digit=True):
             return wf[0], wf[1]
     return None
 
@@ -337,44 +379,73 @@ def _read_quantity(tokens: list[_Tok], i: int) -> tuple[float, bool, int] | None
         return None
     tok = tokens[i]
     if tok.kind == "num":
-        val = min(float(tok.low), MAX_TIMER_S + 1)
+        val = _parse_num(tok.low)
+        if val is None:
+            return None
         if "." not in tok.low and (mixed := _read_mixed_tail(tokens, i + 1)):
             return val + mixed[0], tokens[mixed[1] - 1].kind == "frac", mixed[1]
         return val, True, i + 1
     if tok.kind == "frac":
-        num, den = tok.low.split("/")
+        val = _parse_frac(tok.low)
+        if val is None:
+            return None
         j = i + 1
         if j < len(tokens) and tokens[j].low == "of":
             j += 1
         if j < len(tokens) and tokens[j].low in ("a", "an"):
             j += 1
-        return int(num) / int(den), j == i + 1, j
+        return val, j == i + 1, j
     if tok.kind != "word":
         return None
     w = tok.low
 
-    # Hindi / Hinglish fractional idioms: साढ़े तीन, सवा दो, पौने दो, डेढ़, ढाई, आधा.
+    # Hindi / Hinglish fractional idioms: साढ़े तीन, सवा दो, पौने दो, सवा सौ, डेढ़ सौ, ढाई सौ, आधा.
     if w in ("साढ़े", "साढे", "sadhe", "saadhe"):
+        if sc := _read_hi_scale(tokens, i + 1):
+            return 1.5 * sc[0], False, sc[1]
         if base := _read_simple_base_number(tokens, i + 1):
+            # "साढ़े दो सौ" = 2.5 * 100 = 250; "साढ़े तीन" = 3.5.
+            if base[1] > i + 2 and (scale := _read_hi_scale(tokens, base[1] - 1)):
+                lead_val = base[0] / scale[0]
+                return (lead_val + 0.5) * scale[0], False, base[1]
             return base[0] + 0.5, False, base[1]
         return None
     if w in ("सवा", "sawa", "sava"):
+        if sc := _read_hi_scale(tokens, i + 1):
+            return 1.25 * sc[0], False, sc[1]
         if base := _read_simple_base_number(tokens, i + 1):
+            if base[1] > i + 2 and (scale := _read_hi_scale(tokens, base[1] - 1)):
+                lead_val = base[0] / scale[0]
+                return (lead_val + 0.25) * scale[0], False, base[1]
             return base[0] + 0.25, False, base[1]
         return 1.25, False, i + 1
     if w in ("पौने", "paune"):
+        if sc := _read_hi_scale(tokens, i + 1):
+            return 0.75 * sc[0], False, sc[1]
         if base := _read_simple_base_number(tokens, i + 1):
+            if base[1] > i + 2 and (scale := _read_hi_scale(tokens, base[1] - 1)):
+                lead_val = base[0] / scale[0]
+                return (0.75 if lead_val <= 1 else lead_val - 0.25) * scale[0], False, base[1]
             return (0.75 if base[0] <= 1 else base[0] - 0.25), False, base[1]
         return 0.75, False, i + 1
     if w in ("पौना", "pauna", "चौथाई"):
-        return (0.25 if w == "चौथाई" else 0.75), False, i + 1
+        val = 0.25 if w == "चौथाई" else 0.75
+        if sc := _read_hi_scale(tokens, i + 1):
+            return val * sc[0], False, sc[1]
+        return val, False, i + 1
     if w in ("एक", "ek") and i + 1 < len(tokens) and tokens[i + 1].low == "चौथाई":
         return 0.25, False, i + 2
     if w in ("आधा", "आधे", "aadha", "aadhe"):
+        if sc := _read_hi_scale(tokens, i + 1):
+            return 0.5 * sc[0], False, sc[1]
         return 0.5, False, i + 1
     if w in ("डेढ़", "dedh"):
+        if sc := _read_hi_scale(tokens, i + 1):
+            return 1.5 * sc[0], False, sc[1]
         return 1.5, False, i + 1
     if w in ("ढाई", "dhai", "dhaai"):
+        if sc := _read_hi_scale(tokens, i + 1):
+            return 2.5 * sc[0], False, sc[1]
         return 2.5, False, i + 1
 
     if wf := _read_word_fraction(tokens, i):
@@ -397,6 +468,8 @@ def _read_quantity(tokens: list[_Tok], i: int) -> tuple[float, bool, int] | None
             if (rem := _HI_NUMS.get(tokens[j].low if j < len(tokens) else "")) and rem < 100:
                 return float(100 + rem), False, j + 1
             return 100.0, False, j
+        if hv < 100 and (sc := _read_hi_scale(tokens, i + 1)):
+            return float(hv) * sc[0], False, sc[1]
         return float(hv), False, i + 1
 
     if w in ("a", "an"):
@@ -414,12 +487,15 @@ def _read_segment(tokens: list[_Tok], i: int) -> tuple[str, float, int] | None:
     if unit_hit is None:
         return None
     unit_kind, mult, k = unit_hit
-    # Post-unit fraction ("an hour and a half"), but NOT when another unit follows ("1 hour and a half minute").
+    # Post-unit fraction ("an hour and a half"), but NOT when another unit (incl. shorthand) follows.
     if k < len(tokens) and tokens[k].low in ("and", "&") and (wf := _read_word_fraction(tokens, k + 1)):
-        if not _unit_follows(tokens, wf[1]):
+        if not _unit_follows(tokens, wf[1], after_digit=True):
             qty += wf[0]
             k = wf[1]
-    return unit_kind, min(qty, MAX_TIMER_S + 1) * mult, k
+    secs = qty * mult
+    if not math.isfinite(secs):
+        return unit_kind, float(MAX_TIMER_S + 1), k
+    return unit_kind, min(secs, float(MAX_TIMER_S + 1)), k
 
 
 def _read_duration(tokens: list[_Tok], i: int) -> tuple[int, int, bool] | None:
@@ -669,7 +745,52 @@ def _match_prefix_triggers(tokens: list[_Tok]) -> list[tuple[int, int, bool, boo
     return out
 
 
-def _match_suffix_triggers(tokens: list[_Tok]) -> list[tuple[int, int]]:
+def _index_durations(tokens: list[_Tok]) -> tuple[dict[int, tuple[int, int, bool]], dict[int, tuple[int, int, bool]]]:
+    """Index all maximal duration runs in a single linear pass: `(by_start, by_end)`.
+
+    `by_start[s] = (secs, end, dup)` and `by_end[end] = (secs, start, dup)`.
+    """
+    by_start: dict[int, tuple[int, int, bool]] = {}
+    by_end: dict[int, tuple[int, int, bool]] = {}
+    i, n = 0, len(tokens)
+    while i < n:
+        hit = _read_duration(tokens, i)
+        if hit is None:
+            i += 1
+        else:
+            secs, end, dup = hit
+            by_start[i] = (secs, end, dup)
+            by_end.setdefault(end, (secs, i, dup))
+            i = max(i + 1, end)
+    return by_start, by_end
+
+
+def _extract_what_from(text: str, tokens: list[_Tok], i: int) -> str | None:
+    """Find `to <subject>` at or after `i` within the same sentence."""
+    for idx in range(i, len(tokens)):
+        w = tokens[idx].low
+        if w in (".", "!", "?", ";", "।"):
+            return None
+        if w == "to":
+            return _extract_what(text, tokens, idx)
+    return None
+
+
+def _unreadable_tail_end(tokens: list[_Tok], start: int) -> int:
+    """Exclusive end index of an unreadable timer tail, leaving independent app commands intact."""
+    end = len(tokens)
+    for idx in range(start, len(tokens)):
+        w = tokens[idx].low
+        if w in (".", "!", "?", ";", "।"):
+            end = idx
+            break
+        if w in _NEW_ACTION_VERBS:
+            end = idx - 1 if idx > start and tokens[idx - 1].low in _CONNECTORS else idx
+            break
+    return max(start, end)
+
+
+def _match_suffix_triggers(tokens: list[_Tok], dur_by_start: dict[int, tuple[int, int, bool]]) -> list[tuple[int, int]]:
     """Return `(dur_end_tok, span_end_tok)` where a suffix trigger (`[का] टाइमर`, `timer`, `बाद याद दिला`) sits."""
     out: list[tuple[int, int]] = []
     n = len(tokens)
@@ -683,7 +804,7 @@ def _match_suffix_triggers(tokens: list[_Tok]) -> list[tuple[int, int]]:
                 and tokens[i - 2].low in ("a", "the")
                 and i + 2 < n
                 and tokens[i + 1].low in ("for", "of", "in")
-                and _read_duration(tokens, i + 2) is not None
+                and i + 2 in dur_by_start
             ):
                 continue
             dur_end = i
@@ -740,29 +861,35 @@ def _detect_timer(text: str) -> _TimerMatch | None:
     if not tokens:
         return None
 
-    # 1. Suffix triggers first when a duration precedes `timer` / `टाइमर` (handles "set a 5 minute timer for pasta").
+    dur_by_start, dur_by_end = _index_durations(tokens)
+    prefix_triggers = _match_prefix_triggers(tokens)
+
+    # A valid `remind me in/after ...` prefix takes precedence over any timer phrase inside its `to <subject>`.
+    for span_s, dur_s, is_remind, _has_verb in prefix_triggers:
+        if not is_remind:
+            continue
+        if (hit := dur_by_start.get(dur_s)) is not None:
+            secs, dur_end, dup = hit
+            what = _extract_what_from(text, tokens, dur_end)
+            if dup or _tail_has_unparsed_duration(tokens, dur_end):
+                end_char = len(text) if what else tokens[max(dur_s, _unreadable_tail_end(tokens, dur_end) - 1)].end
+                return _TimerMatch(None, what, True, (tokens[span_s].start, end_char))
+            return _TimerMatch(
+                secs, what, False, (tokens[span_s].start, len(text) if what else tokens[dur_end - 1].end)
+            )
+
+    # 1. Suffix triggers next (handles "set a 5 minute timer for pasta").
     suffix_unreadable: _TimerMatch | None = None
-    for dur_end, span_end in _match_suffix_triggers(tokens):
+    for dur_end, span_end in _match_suffix_triggers(tokens, dur_by_start):
         if dur_end <= 0:
             continue
-        sent_start = next(
-            (k + 1 for k in range(dur_end - 1, -1, -1) if tokens[k].low in (";", ".", "!", "?", "।")),
-            0,
-        )
-        best: tuple[int, int, bool] | None = None
-        best_start = dur_end
-        for start in range(max(sent_start, dur_end - 32), dur_end):
-            hit = _read_duration(tokens, start)
-            if hit is not None and hit[1] == dur_end:
-                best = hit
-                best_start = start
-                break
-        if best is not None:
+        if (hit := dur_by_end.get(dur_end)) is not None:
+            secs, best_start, dup = hit
             bad_prefix, span_start_tok = _prefix_has_unparsed_duration(tokens, best_start)
             span = (tokens[span_start_tok].start, tokens[span_end - 1].end)
-            if bad_prefix or best[2]:
+            if bad_prefix or dup:
                 return _TimerMatch(None, None, True, span)
-            return _TimerMatch(best[0], None, False, span)
+            return _TimerMatch(secs, None, False, span)
         # No valid duration ended at `dur_end`: if a time unit or clock time sits right before `timer`/`टाइमर`,
         # the user tried to give a duration before `timer` that we couldn't read ("कुछ मिनट का टाइमर", "7 बजे का अलार्म").
         prev = tokens[dur_end - 1]
@@ -781,7 +908,7 @@ def _detect_timer(text: str) -> _TimerMatch | None:
         return suffix_unreadable
 
     # 2. Prefix triggers ("set a timer for ...", "remind me in ...", "टाइमर लगा दो ...").
-    for span_s, dur_s, is_remind, has_verb in _match_prefix_triggers(tokens):
+    for span_s, dur_s, is_remind, has_verb in prefix_triggers:
         tail_tokens = [
             t for t in tokens[dur_s:] if t.low not in ("please", "pls", "plz", "now", "yaar", "na", ".", "!", "?", "।")
         ]
@@ -790,12 +917,16 @@ def _detect_timer(text: str) -> _TimerMatch | None:
                 end_char = tokens[dur_s - 1].end
                 return _TimerMatch(None, None, True, (tokens[span_s].start, end_char))
             continue
-        hit = _read_duration(tokens, dur_s)
+        hit = dur_by_start.get(dur_s)
         if hit is not None:
             secs, dur_end, dup = hit
             what = _extract_what(text, tokens, dur_end) if is_remind else None
             if dup or _tail_has_unparsed_duration(tokens, dur_end):
-                return _TimerMatch(None, what, True, (tokens[span_s].start, tokens[-1].end))
+                if is_remind and what is None:
+                    what = _extract_what_from(text, tokens, dur_end)
+                tail_end = _unreadable_tail_end(tokens, dur_end)
+                end_char = len(text) if what else tokens[max(dur_s, tail_end - 1)].end
+                return _TimerMatch(None, what, True, (tokens[span_s].start, end_char))
             end_char = len(text) if what else tokens[dur_end - 1].end
             while dur_end < len(tokens) and tokens[dur_end].low in (
                 "का",
@@ -982,6 +1113,7 @@ def detect(text: str, apps: dict[str, str] | None = None, timers: int = 0) -> De
                     "Tell them briefly and ask which app they mean.)"
                 )
     if len(out.notes) > 1:  # small models mention one and forget the rest unless told there are several
+        out.multi_note = True
         items = " ".join(f"{i}) {n.strip('()')}" for i, n in enumerate(out.notes, 1))
         out.notes = [f"(They asked for {len(out.notes)} things; mention each one, briefly: {items})"]
     return out

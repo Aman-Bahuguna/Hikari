@@ -611,3 +611,57 @@ def test_hub_compound_confirmation_and_clarification_follow_up(monkeypatch, asse
         reqs, _ = turn("an hour and a half")
         assert len(reqs) == 1 and reqs[0]["args"] == {"seconds": 5400, "label": "check the oven"}
     assert_valid(frames)
+
+
+def test_pr187_review_edge_cases():
+    from hikari_core.local_answers import answer
+
+    # Major 1: Hinglish leading "do" (2) is not an English question.
+    assert calls("do minute ka timer laga do")[0] == [("timer.set", "read", {"seconds": 120})]
+    assert calls("do ghante 30 minute ka timer laga do")[0] == [("timer.set", "read", {"seconds": 9000})]
+    assert not calls("do you have a timer running?")[0]
+
+    # Minor 1: Cap applies after unit conversion (ms -> s).
+    assert calls("set a timer for 100000 milliseconds")[0] == [("timer.set", "read", {"seconds": 100})]
+    assert calls("set a timer for 120000 ms")[0] == [("timer.set", "read", {"seconds": 120})]
+
+    # Minor 2: Hindi fractional scale words preserve their multiplier.
+    assert calls("सवा सौ सेकंड का टाइमर लगा दो")[0] == [("timer.set", "read", {"seconds": 125})]
+    assert calls("पौने सौ सेकंड का टाइमर लगा दो")[0] == [("timer.set", "read", {"seconds": 75})]
+    assert calls("साढ़े दो सौ सेकंड का टाइमर लगा दो")[0] == [("timer.set", "read", {"seconds": 250})]
+    assert calls("डेढ़ सौ सेकंड का टाइमर लगा दो")[0] == [("timer.set", "read", {"seconds": 150})]
+    assert calls("ढाई सौ सेकंड का टाइमर लगा दो")[0] == [("timer.set", "read", {"seconds": 250})]
+
+    # Minor 3: Merged multi-note detection does not short-circuit as a standalone clarification.
+    mixed = detect("set a timer for foo minutes and tell me the weather", APPS)
+    assert mixed.asks_delay and mixed.multi_note
+    assert answer("set a timer for foo minutes and tell me the weather", "en", mixed) is None
+
+    # Minor 4: Shorthand unit following a word fraction prevents merging onto the previous unit.
+    assert calls("set a timer for 1 hour and a half s")[0] == []
+    assert calls("set a timer for 1 hour and 1/2 m")[0] == [("timer.set", "read", {"seconds": 3630})]
+
+    # Minor 5: Unknown non-whitespace characters inside a duration are not silently discarded.
+    d_sym = detect("set a timer for 1 minute ~30 seconds", APPS)
+    assert d_sym.calls == [] and d_sym.asks_delay
+    d_eq = detect("set a timer for 1 minute = 30 seconds", APPS)
+    assert d_eq.calls == [] and d_eq.asks_delay
+
+    # Minor 6: Huge fractions do not raise OverflowError or ValueError out of detect().
+    huge = "9" * 400
+    d_huge = detect(f"set a timer for {huge}/2 minutes", APPS)
+    assert d_huge.calls == [] and d_huge.asks_delay
+
+    # Minor 7: Unreadable reminder tail still preserves the `to <subject>` label.
+    d_rem = detect("remind me in 1 minute and foo seconds to check the oven", APPS)
+    assert d_rem.calls == [] and d_rem.asks_delay and d_rem.delay_subject == "check the oven"
+
+    # Minor 8: Independent app command after an unreadable timer tail is kept outside the timer span.
+    d_app = detect("set a timer for 1 minute and foo seconds and open Safari", APPS)
+    assert d_app.asks_delay
+    assert [(c.tool, c.args) for c in d_app.calls] == [("open_app", {"app": "Safari"})]
+
+    # Minor 9: Timer phrase inside a reminder subject does not override the reminder.
+    assert calls("remind me in 5 minutes to set a 10 minute timer")[0] == [
+        ("timer.set", "read", {"seconds": 300, "label": "set a 10 minute timer"})
+    ]
