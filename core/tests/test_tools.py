@@ -665,3 +665,11 @@ def test_pr187_review_edge_cases():
     assert calls("remind me in 5 minutes to set a 10 minute timer")[0] == [
         ("timer.set", "read", {"seconds": 300, "label": "set a 10 minute timer"})
     ]
+
+    # Additional comment 3: Extra timer phrases in one message are kept in order and explicitly reported.
+    multi1 = detect("set a 5 minute timer and a 10 minute timer", APPS)
+    assert [(c.tool, c.args) for c in multi1.calls] == [("timer.set", {"seconds": 300})]
+    assert multi1.multi_note and "another timer" in multi1.notes[0]
+    multi2 = detect("set a timer for 1 minute and a half, set a 10 minute timer", APPS)
+    assert [(c.tool, c.args) for c in multi2.calls] == [("timer.set", {"seconds": 90})]
+    assert multi2.multi_note and "another timer" in multi2.notes[0]

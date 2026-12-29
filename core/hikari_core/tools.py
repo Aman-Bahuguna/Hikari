@@ -159,7 +159,7 @@ _POLITE_TAIL = frozenset(
 _VAGUE_DURATION_WORDS = frozenset("few some several bit while couple कुछ थोड़ी थोड़े थोड़ा देर".split())
 _NEW_ACTION_VERBS = frozenset(
     (
-        "open launch start run fire pull bring tell say play stop cancel close show check ask "
+        "open launch start run fire pull bring tell say play stop cancel close show check ask set "
         "kholo kholdo chalu chalao batao"
     ).split()
 )
@@ -854,15 +854,27 @@ def _match_suffix_triggers(tokens: list[_Tok], dur_by_start: dict[int, tuple[int
     return out
 
 
-def _detect_timer(text: str) -> _TimerMatch | None:
+def _overlaps(span: tuple[int, int], spans: list[tuple[int, int]]) -> bool:
+    return any(span[0] < b and a < span[1] for a, b in spans)
+
+
+def _detect_timers(text: str) -> list[_TimerMatch]:
+    """Return all non-overlapping timer matches in sentence order."""
     if not _HAS_TIMER_TRIGGER.search(text) or _QUESTION_ABOUT_TIMER.search(text):
-        return None
+        return []
     tokens = _tokenize(text)
     if not tokens:
-        return None
+        return []
 
     dur_by_start, dur_by_end = _index_durations(tokens)
     prefix_triggers = _match_prefix_triggers(tokens)
+    matches: list[_TimerMatch] = []
+    claimed: list[tuple[int, int]] = []
+
+    def add(match: _TimerMatch) -> None:
+        if not _overlaps(match.span, claimed):
+            matches.append(match)
+            claimed.append(match.span)
 
     # A valid `remind me in/after ...` prefix takes precedence over any timer phrase inside its `to <subject>`.
     for span_s, dur_s, is_remind, _has_verb in prefix_triggers:
@@ -873,13 +885,15 @@ def _detect_timer(text: str) -> _TimerMatch | None:
             what = _extract_what_from(text, tokens, dur_end)
             if dup or _tail_has_unparsed_duration(tokens, dur_end):
                 end_char = len(text) if what else tokens[max(dur_s, _unreadable_tail_end(tokens, dur_end) - 1)].end
-                return _TimerMatch(None, what, True, (tokens[span_s].start, end_char))
-            return _TimerMatch(
-                secs, what, False, (tokens[span_s].start, len(text) if what else tokens[dur_end - 1].end)
-            )
+                add(_TimerMatch(None, what, True, (tokens[span_s].start, end_char)))
+            else:
+                add(
+                    _TimerMatch(
+                        secs, what, False, (tokens[span_s].start, len(text) if what else tokens[dur_end - 1].end)
+                    )
+                )
 
     # 1. Suffix triggers next (handles "set a 5 minute timer for pasta").
-    suffix_unreadable: _TimerMatch | None = None
     for dur_end, span_end in _match_suffix_triggers(tokens, dur_by_start):
         if dur_end <= 0:
             continue
@@ -887,9 +901,8 @@ def _detect_timer(text: str) -> _TimerMatch | None:
             secs, best_start, dup = hit
             bad_prefix, span_start_tok = _prefix_has_unparsed_duration(tokens, best_start)
             span = (tokens[span_start_tok].start, tokens[span_end - 1].end)
-            if bad_prefix or dup:
-                return _TimerMatch(None, None, True, span)
-            return _TimerMatch(secs, None, False, span)
+            add(_TimerMatch(None, None, True, span) if bad_prefix or dup else _TimerMatch(secs, None, False, span))
+            continue
         # No valid duration ended at `dur_end`: if a time unit or clock time sits right before `timer`/`टाइमर`,
         # the user tried to give a duration before `timer` that we couldn't read ("कुछ मिनट का टाइमर", "7 बजे का अलार्म").
         prev = tokens[dur_end - 1]
@@ -902,20 +915,19 @@ def _detect_timer(text: str) -> _TimerMatch | None:
                 (k + 1 for k in range(dur_end - 1, -1, -1) if tokens[k].low in (",", ";", ".", "!", "?", "।")),
                 0,
             )
-            suffix_unreadable = _TimerMatch(None, None, True, (tokens[clause_s].start, tokens[span_end - 1].end))
-
-    if suffix_unreadable is not None:
-        return suffix_unreadable
+            add(_TimerMatch(None, None, True, (tokens[clause_s].start, tokens[span_end - 1].end)))
 
     # 2. Prefix triggers ("set a timer for ...", "remind me in ...", "टाइमर लगा दो ...").
     for span_s, dur_s, is_remind, has_verb in prefix_triggers:
+        if _overlaps((tokens[span_s].start, tokens[dur_s - 1].end), claimed):
+            continue
         tail_tokens = [
             t for t in tokens[dur_s:] if t.low not in ("please", "pls", "plz", "now", "yaar", "na", ".", "!", "?", "।")
         ]
         if not tail_tokens or tail_tokens[0].low in (",", ";") or tail_tokens[0].low in _CONNECTORS:
             if has_verb or is_remind:
                 end_char = tokens[dur_s - 1].end
-                return _TimerMatch(None, None, True, (tokens[span_s].start, end_char))
+                add(_TimerMatch(None, None, True, (tokens[span_s].start, end_char)))
             continue
         hit = dur_by_start.get(dur_s)
         if hit is not None:
@@ -926,7 +938,8 @@ def _detect_timer(text: str) -> _TimerMatch | None:
                     what = _extract_what_from(text, tokens, dur_end)
                 tail_end = _unreadable_tail_end(tokens, dur_end)
                 end_char = len(text) if what else tokens[max(dur_s, tail_end - 1)].end
-                return _TimerMatch(None, what, True, (tokens[span_s].start, end_char))
+                add(_TimerMatch(None, what, True, (tokens[span_s].start, end_char)))
+                continue
             end_char = len(text) if what else tokens[dur_end - 1].end
             while dur_end < len(tokens) and tokens[dur_end].low in (
                 "का",
@@ -942,7 +955,8 @@ def _detect_timer(text: str) -> _TimerMatch | None:
             ):
                 end_char = tokens[dur_end].end
                 dur_end += 1
-            return _TimerMatch(secs, what, False, (tokens[span_s].start, end_char))
+            add(_TimerMatch(secs, what, False, (tokens[span_s].start, end_char)))
+            continue
         # `hit is None`: distinguish "set a timer for twentyish minutes" from "I bought a timer for my kitchen".
         clause: list[_Tok] = []
         what = None
@@ -955,9 +969,15 @@ def _detect_timer(text: str) -> _TimerMatch | None:
             clause.append(tokens[idx])
         if is_remind or has_verb or _has_duration_clue(clause):
             end_tok = clause[-1] if clause else tokens[dur_s - 1]
-            return _TimerMatch(None, what, True, (tokens[span_s].start, len(text) if what else end_tok.end))
+            add(_TimerMatch(None, what, True, (tokens[span_s].start, len(text) if what else end_tok.end)))
 
-    return None
+    matches.sort(key=lambda m: m.span[0])
+    return matches
+
+
+def _detect_timer(text: str) -> _TimerMatch | None:
+    matches = _detect_timers(text)
+    return matches[0] if matches else None
 
 
 def _without_timer(text: str, span: tuple[int, int] | None) -> str:
@@ -1050,7 +1070,8 @@ def detect(text: str, apps: dict[str, str] | None = None, timers: int = 0) -> De
             if timers
             else "(They asked you to cancel a timer, but none is running. Tell them briefly.)"
         )
-    elif tm := _detect_timer(text):
+    elif timer_matches := _detect_timers(text):
+        tm = timer_matches[0]
         out.timer_span = tm.span
         if tm.unreadable:
             out.asks_delay = True
@@ -1061,6 +1082,11 @@ def detect(text: str, apps: dict[str, str] | None = None, timers: int = 0) -> De
             )
         else:
             seconds, what = tm.seconds, tm.what
+        if len(timer_matches) > 1:
+            out.notes.append(
+                "(They also asked for another timer in the same message, which was ignored — "
+                "only one timer can be set per message. Mention it briefly.)"
+            )
     if seconds is not None:
         if seconds > MAX_TIMER_S:
             out.notes.append("(They asked for a timer you can't set: up to 24 hours only. Tell them briefly.)")
