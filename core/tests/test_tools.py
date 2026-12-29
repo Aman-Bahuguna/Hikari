@@ -83,6 +83,12 @@ def test_task_first_reminders():
         ("remind me to open Safari in 2 minutes", 120, "open Safari"),
         ("remind me to check the timer in 5 minutes", 300, "check the timer"),
         ("remind me to set a 10 minute timer in 5 minutes", 300, "set a 10 minute timer"),
+        ("remind me to set a 1 hour 30 minute timer in 5 minutes", 300, "set a 1 hour 30 minute timer"),
+        ("remind me to check the half an hour timer in 5 minutes", 300, "check the half an hour timer"),
+        ("remind me to watch Gone in 60 Seconds in 5 minutes", 300, "watch Gone in 60 Seconds"),
+        ("remind me to drink water in 1 hour and 30 minutes", 5400, "drink water"),
+        ("remind me to drink water in 1 hour 30 minutes", 5400, "drink water"),
+        ("remind me in 1 hour and 30 minutes to call mom", 5400, "call mom"),
         ("remind me in 5 minutes to drink water in 20 minutes", 300, "drink water in 20 minutes"),
     ):
         found, _ = calls(text, timers=1)
