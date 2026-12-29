@@ -166,10 +166,83 @@ _NEW_ACTION_VERBS = frozenset(
 )
 
 _CANCEL_TIMER = re.compile(
-    r"\b(?:cancel|stop|clear|turn off|band karo)\b.{0,20}\b(?:timer|alarm)s?\b"
+    r"\b(?:cancel|stop|clear|turn off|band karo)\b.{0,30}\b(?:timer|alarm)s?\b"
     r"|\b(?:timer|alarm)s?\s+(?:band|cancel|stop|clear)\s+kar(?:o|do|\s+do)\b",
     re.I,
 )
+_CANCEL_ALL = re.compile(r"\b(?:all|both|every|sab|sabhi|saare|sare)\b|सारे|सभी", re.I)
+_MENTIONS_TIMER = re.compile(r"\b(?:timer|alarm)s?\b|टाइमर|अलार्म", re.I)
+_SET_TIMER_INTENT = re.compile(
+    r"(?:"
+    r"\b(?:set|start|create|add|put|make|schedule|begin)\s+(?:me\s+|up\s+|on\s+)?"
+    r"(?:a\s+|an\s+|another\s+|new\s+)?(?:[\w\s-]{0,30}\s+)?(?:timer|alarm)\b"
+    r"|\bremind me in\b"
+    r"|\b(?:timer|alarm)\s+(?:laga(?:o|\s+do)?|set\s+kar(?:o|\s+do)?|shuru\s+kar(?:o|\s+do)?|chalu\s+kar(?:o|\s+do)?)\b"
+    r"|(?:टाइमर|अलार्म)\s*(?:लगा(?:ओ|\s*दो)?|सेट\s*कर(?:ो|\s*दो)?|शुरू\s*कर(?:ो|\s*दो)?|चालू\s*कर(?:ो|\s*दो)?)"
+    r"|बाद याद दिला"
+    r")",
+    re.I,
+)
+_TIMER_QUESTION = re.compile(
+    r"(?:"
+    r"\b(?:how|what(?:'s)?|when(?:'s)?|which|where|is|are|does|has|have|will|any)\b"
+    r"|\b(?:kitna|kitni|kitne|kab|kya|kaun|konsa|konsi|koi|bacha|bachi|bache|baaki|baki|khatam)\b"
+    r"|(?:कितना|कितनी|कितने|कब|क्या|कौन|कोई|बाकी|बचा|बची|बचे|खत्म|पूरा)"
+    r"|\?"
+    r")",
+    re.I,
+)
+_TIMER_STATUS = re.compile(
+    r"(?:"
+    r"\b(?:how much time|how long|how many (?:minutes?|mins?|seconds?|secs?|hours?|hrs?)|what(?:'s| is))\s+"
+    r"(?:is\s+|are\s+)?(?:left|remaining)\b.{0,40}\b(?:timer|alarm)s?\b"
+    r"|\b(?:how long|how much time)\s+(?:until|till|before)\b.{0,40}\b(?:timer|alarm)s?\b"
+    r"|\b(?:time|minutes?|mins?|seconds?|secs?|hours?|hrs?)\s+(?:left|remaining)\b.{0,40}\b(?:timer|alarm)s?\b"
+    r"|\b(?:is|are)\s+(?:my\s+|the\s+|any\s+)?[^.!?]{0,40}\b(?:timer|alarm)s?\s+"
+    r"(?:still\s+)?(?:running|going|active|left)\b"
+    r"|\b(?:what|which|any)\s+(?:timers?|alarms?)\s+(?:are\s+)?(?:running|active|set|left)\b"
+    r"|(?:(?<!\bto )\bcheck|\bstatus of)\s+(?:my\s+|the\s+)?[^.!?]{0,30}\b(?:timer|alarm)s?\b"
+    r"|\b(?:timer|alarm)s?\s+status\b"
+    r"|\b(?:timer|alarm)s?\b.{0,30}\b(?:kitna|kitni|kitne)\s+"
+    r"(?:time|samay|waqt|der|min(?:ute)?s?|sec(?:ond)?s?|ghante?)\s+(?:bacha|bachi|bache|baaki|baki|reh|raha|rahi)\b"
+    r"|\b(?:kitna|kitni|kitne)\s+(?:time|samay|waqt|der|min(?:ute)?s?|sec(?:ond)?s?|ghante?)\s+"
+    r"(?:bacha|bachi|bache|baaki|baki)\b.{0,30}\b(?:timer|alarm)s?\b"
+    r"|\b(?:timer|alarm)s?\b.{0,20}\b(?:abhi\s+)?(?:chal raha|chal rahi|chal rahe|active|bacha)\s+(?:hai|hain)\b"
+    r"|(?:टाइमर|अलार्म).{0,30}(?:कितना|कितनी|कितने)\s+"
+    r"(?:समय|टाइम|वक्त|देर|मिनट|सेकंड|घंटे|घंटा)\s+(?:बचा|बची|बचे|बाकी|रह)"
+    r"|(?:कितना|कितनी|कितने)\s+(?:समय|टाइम|वक्त|देर|मिनट|सेकंड|घंटे|घंटा)\s+"
+    r"(?:बचा|बची|बचे|बाकी).{0,30}(?:टाइमर|अलार्म)"
+    r"|(?:टाइमर|अलार्म).{0,20}(?:अभी\s+)?(?:चल रहा|चल रही|चल रहे|बचा)\s+(?:है|हैं)"
+    r")",
+    re.I,
+)
+
+
+def _is_timer_status_query(text: str) -> bool:
+    """True when `text` asks about a timer's status rather than asking to create one."""
+    if not _MENTIONS_TIMER.search(text):
+        return False
+    # Explicit creation commands ("Set a timer for 10 minutes to check my alarm",
+    # "Can you set a 5 minute timer?", "Remind me in 5 minutes to check the timer")
+    # must never be hijacked as status queries.
+    if _SET_TIMER_INTENT.search(text):
+        return False
+    return bool(_TIMER_STATUS.search(text) or _TIMER_QUESTION.search(text))
+
+
+_LABEL_STOPWORDS = frozenset(
+    {
+        "a", "an", "the", "my", "our", "this", "that", "one", "running", "active", "current", "remaining",
+        "still", "on", "in", "for", "of", "to", "is", "are", "left", "all", "both", "every", "any", "cancel",
+        "stop", "clear", "turn", "off", "check", "status", "timer", "timers", "alarm", "alarms", "please", "pls",
+        "mera", "mere", "meri", "wala", "wale", "wali", "ka", "ki", "ke", "mein", "me", "koi", "abhi",
+        "sab", "sabhi", "saare", "sare", "band", "karo", "kar", "do", "kya", "hai", "hain", "chal", "raha",
+        "rahi", "rahe", "kitna", "kitni", "kitne", "time", "samay", "waqt", "der", "bacha", "bachi", "bache",
+        "मेरा", "मेरे", "मेरी", "वाला", "वाले", "वाली", "का", "की", "के", "में", "कोई", "अभी", "सभी", "सारे",
+        "बंद", "करो", "रद्द", "कैंसल", "क्या", "है", "हैं", "चल", "रहा", "रही", "रहे", "कितना", "कितनी", "कितने",
+        "समय", "टाइम", "वक्त", "देर", "बचा", "बची", "बचे", "बाकी", "टाइमर", "अलार्म",
+    }
+)  # fmt: skip
 MAX_TIMER_S = 24 * 3600
 
 
@@ -500,7 +573,7 @@ def _read_segment(tokens: list[_Tok], i: int) -> tuple[str, float, int] | None:
     secs = qty * mult
     if not math.isfinite(secs):
         return unit_kind, float(MAX_TIMER_S + 1), k
-    return unit_kind, min(secs, float(MAX_TIMER_S + 1)), k
+    return unit_kind, min(secs, 1e12), k
 
 
 def _read_duration(tokens: list[_Tok], i: int) -> tuple[int, int, bool] | None:
@@ -525,7 +598,7 @@ def _read_duration(tokens: list[_Tok], i: int) -> tuple[int, int, bool] | None:
         seen.add(nxt[0])
         total += nxt[1]
         cur = nxt[2]
-    return int(round(min(total, MAX_TIMER_S + 100))), cur, duplicate
+    return int(round(min(total, 1e12))), cur, duplicate
 
 
 def _has_duration_clue(tokens: list[_Tok]) -> bool:
@@ -891,9 +964,9 @@ def _match_suffix_triggers(tokens: list[_Tok], dur_by_start: dict[int, tuple[int
     return out
 
 
-def _detect_timers(text: str) -> list[_TimerMatch]:
+def _detect_timers(text: str, *, allow_questions: bool = False) -> list[_TimerMatch]:
     """Return all non-overlapping timer matches in sentence order."""
-    if not _HAS_TIMER_TRIGGER.search(text) or _QUESTION_ABOUT_TIMER.search(text):
+    if not _HAS_TIMER_TRIGGER.search(text) or (not allow_questions and _QUESTION_ABOUT_TIMER.search(text)):
         return []
     tokens = _tokenize(text)
     if not tokens:
@@ -1064,6 +1137,100 @@ def label(seconds: int) -> str:
     return " ".join(parts)
 
 
+def format_remaining(remaining_s: float, *, hindi: bool = False, hinglish: bool = False) -> str:
+    """Human-readable remaining time, right to the minute for >= 1 minute."""
+    if remaining_s <= 0:
+        return "1 मिनट से कम" if hindi else "1 minute se kam" if hinglish else "less than a minute"
+    if remaining_s < 60:
+        s = max(1, round(remaining_s))
+        if hindi:
+            return f"{s} सेकंड"
+        return f"{s} second{'s' if s != 1 else ''}"
+    total_min = max(1, round(remaining_s / 60))
+    h, m = divmod(total_min, 60)
+    if hindi:
+        parts = ([f"{h} घंटे"] if h else []) + ([f"{m} मिनट"] if m else [])
+        return " ".join(parts)
+    parts = ([f"{h} hour{'s' if h != 1 else ''}"] if h else []) + ([f"{m} minute{'s' if m != 1 else ''}"] if m else [])
+    return " ".join(parts)
+
+
+def _strip_edge_stopwords(text: str) -> str:
+    """Trim leading/trailing filler words without corrupting internal words like 'water the plants'."""
+    words = text.strip(" .,!?।").split()
+    while words and words[0].lower() in _LABEL_STOPWORDS:
+        words.pop(0)
+    while words and words[-1].lower() in _LABEL_STOPWORDS:
+        words.pop()
+    return " ".join(words)
+
+
+def _extract_duration(text: str) -> tuple[int | None, str | None, tuple[int, int] | None]:
+    """Extract a timer duration (in seconds), optional 'to <what>' label, and matched span from `text`."""
+    matches = _detect_timers(text, allow_questions=True)
+    if matches:
+        tm = matches[0]
+        if not tm.unreadable and tm.seconds is not None:
+            return tm.seconds, tm.what, tm.span
+    # Also allow bare duration right before "wala/wale/ka/ki/ke timer" inside status/cancel questions.
+    tokens = _tokenize(text)
+    if tokens:
+        by_start, _ = _index_durations(tokens)
+        if by_start:
+            s = min(by_start)
+            secs, end, dup = by_start[s]
+            if not dup and secs > 0:
+                return secs, None, (tokens[s].start, tokens[end - 1].end)
+    return None, None, None
+
+
+def _extract_timer_target(text: str) -> dict:
+    """Extract optional `seconds` and/or `label` filter from a timer status or cancel message."""
+    args: dict = {}
+    seconds, what, span = _extract_duration(text)
+    if seconds is not None and seconds > 0:
+        args["seconds"] = seconds
+    if what:
+        args["label"] = what
+        return args
+    # Check "timer for <label>" / "timer to <label>" (when <label> is not a duration)
+    if m := re.search(r"\b(?:timer|alarm)\s+(?:for|to)\s+([^.!?।]{1,50})", text, re.I):
+        cand = m.group(1).strip(" .,!?।")
+        if cand and _read_duration(_tokenize(cand), 0) is None:
+            cleaned = _strip_edge_stopwords(cand)
+            if cleaned:
+                args["label"] = cleaned
+                return args
+    # Remove any already-recognized duration phrase (e.g. "half an hour") before inferring a label.
+    label_text = f"{text[: span[0]]} timer {text[span[1] :]}" if span is not None else text
+    # Check "<label> timer" (e.g. "cancel my tea timer", "how long left on the pasta timer")
+    if m := re.search(
+        r"(?:my|the|for|on|cancel|stop|clear|check|mera|mere|मेरा|मेरे)\s+"
+        r"([a-zA-Z\u0900-\u097f][\w\u0900-\u097f -]{0,30}?)\s+"
+        r"(?:(?:wala|wale|ka|ki|ke|वाला|वाले|का|की|के)\s+)?(?:timer|alarm|टाइमर|अलार्म)s?\b",
+        label_text,
+        re.I,
+    ):
+        cand = _strip_edge_stopwords(m.group(1))
+        if cand:
+            words = [w for w in re.split(r"[\s-]+", cand) if w]
+            non_dur = [
+                w
+                for w in words
+                if (low := w.lower()) not in _LABEL_STOPWORDS
+                and not re.fullmatch(r"\d+(?:\.\d+)?", w)
+                and low not in _HI_NUMS
+                and low not in _EN_ONES
+                and low not in _EN_TENS
+                and low not in _UNITS
+                and low not in _DIGIT_ONLY_UNITS
+                and low not in ("half", "quarter", "hundred", "thousand")
+            ]
+            if non_dur:
+                args["label"] = cand
+    return args
+
+
 def countdown_reply(text: str) -> str | None:
     """Only accept a duration alone in response to a timer clarification."""
     value = text.strip().rstrip(" .!?।")
@@ -1091,11 +1258,22 @@ def detect(text: str, apps: dict[str, str] | None = None, timers: int = 0) -> De
     # Timers first: "start a 25 minute timer" is a timer, not an app called "a 25 minute timer".
     seconds, what = None, None
     if _CANCEL_TIMER.search(text) or re.search(r"टाइमर (?:बंद|रद्द|कैंसल) कर", text):
-        out.calls.append(Call("timer.cancel", "read", "Cancel the running timer(s)", {}))
+        target = _extract_timer_target(text)
+        if not target and (_CANCEL_ALL.search(text) or re.search(r"\b(?:timers|alarms)\b", text, re.I)):
+            target["all"] = True
+        out.calls.append(Call("timer.cancel", "read", "Cancel the running timer(s)", target))
         out.notes.append(
             "(You just cancelled their timer, as they asked. Say so in a few words.)"
             if timers
             else "(They asked you to cancel a timer, but none is running. Tell them briefly.)"
+        )
+    elif _is_timer_status_query(text):
+        target = _extract_timer_target(text)
+        out.calls.append(Call("timer.status", "read", "Check the running timer(s)", target))
+        out.notes.append(
+            "(Check the running timers and tell them how much time is left.)"
+            if timers
+            else "(They asked about a timer, but none is running. Tell them briefly.)"
         )
     elif timer_matches := _detect_timers(text):
         tm = timer_matches[0]
