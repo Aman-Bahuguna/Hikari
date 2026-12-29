@@ -947,6 +947,19 @@ def test_pr187_review_edge_cases():
         assert [(c.tool, c.args) for c in d_two.calls] == [("timer.set", {"seconds": first_s})], two_timers
         assert d_two.multi_note and "another timer" in d_two.notes[0], two_timers
 
+    # Round-3 remaining minor fixes (#1, #7, #8):
+    # #1: Question filter applies only to the clause containing the timer trigger.
+    assert calls("How are you? Set a 5 minute timer")[0] == [("timer.set", "read", {"seconds": 300})]
+
+    # #7: Reminder without duration arms follow-up (`asks_delay=True`) even when going to the LLM.
+    rem_llm = detect("remind me to eat, and tell me a joke", APPS)
+    assert rem_llm.calls == [] and rem_llm.asks_delay
+    assert answer("remind me to eat, and tell me a joke", "en", rem_llm) is None
+
+    # #8: Oversized pasted messages are bounded on the event loop.
+    huge_msg = "hello " * 2000 + "set a 5 minute timer"
+    assert detect(huge_msg, APPS).calls == []
+
 
 @pytest.mark.parametrize(
     "phrase",

@@ -244,6 +244,7 @@ _LABEL_STOPWORDS = frozenset(
     }
 )  # fmt: skip
 MAX_TIMER_S = 24 * 3600
+MAX_DETECT_CHARS = 8192  # bound event-loop parsing work on large pasted messages
 
 
 @dataclass
@@ -1002,9 +1003,14 @@ def _match_suffix_triggers(tokens: list[_Tok], dur_by_start: dict[int, tuple[int
     return out
 
 
+def _in_question_clause(text: str, char_start: int) -> bool:
+    sent_start = max((text.rfind(sep, 0, char_start) for sep in ".!?;।"), default=-1) + 1
+    return _QUESTION_ABOUT_TIMER.search(text[sent_start:]) is not None
+
+
 def _detect_timers(text: str, *, allow_questions: bool = False) -> list[_TimerMatch]:
     """Return all non-overlapping timer matches in sentence order."""
-    if not _HAS_TIMER_TRIGGER.search(text) or (not allow_questions and _QUESTION_ABOUT_TIMER.search(text)):
+    if len(text) > MAX_DETECT_CHARS or not _HAS_TIMER_TRIGGER.search(text):
         return []
     tokens = _tokenize(text)
     if not tokens:
@@ -1016,6 +1022,8 @@ def _detect_timers(text: str, *, allow_questions: bool = False) -> list[_TimerMa
     claimed: list[tuple[int, int]] = []
 
     def add(match: _TimerMatch) -> None:
+        if not allow_questions and _in_question_clause(text, match.span[0]):
+            return
         if _claim_span(claimed, match.span):
             matches.append(match)
 
@@ -1357,6 +1365,7 @@ def detect(text: str, apps: dict[str, str] | None = None, timers: int = 0) -> De
                 "it rings. Mention it in a few words.)"
             )
     if not seconds and not out.asks_delay and re.search(r"\bremind me (?:to|about|at|on|tomorrow)\b", text, re.I):
+        out.asks_delay = True
         out.notes.append(
             "(No reminder was created. You can only set a countdown of up to 24 hours while the app runs. "
             "Ask how many minutes or hours from now.)"
