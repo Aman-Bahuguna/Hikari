@@ -177,7 +177,7 @@ _SET_TIMER_INTENT = re.compile(
     r"\b(?:set|start|create|add|put|make|schedule|begin)\s+(?:me\s+|up\s+|on\s+)?"
     r"(?:a\s+|an\s+|another\s+|new\s+)?(?:[\w\s-]{0,30}\s+)?(?:timer|alarm)\b"
     r"|\bremind me in\b"
-    rf"|\bremind me to\s+[^.!?]{{1,60}}\s+in\s+{_N}\s*{_UNIT}\b"
+    r"|\bremind me to\s+[^.!?]{1,60}\s+in\s+\S"
     r"|\b(?:timer|alarm)\s+(?:laga(?:o|\s+do)?|set\s+kar(?:o|\s+do)?|shuru\s+kar(?:o|\s+do)?|chalu\s+kar(?:o|\s+do)?)\b"
     r"|(?:टाइमर|अलार्म)\s*(?:लगा(?:ओ|\s*दो)?|सेट\s*कर(?:ो|\s*दो)?|शुरू\s*कर(?:ो|\s*दो)?|चालू\s*कर(?:ो|\s*दो)?)"
     r"|बाद याद दिला"
@@ -1053,6 +1053,43 @@ def _detect_timers(text: str, *, allow_questions: bool = False) -> list[_TimerMa
             end_char = what_end if what_end is not None else tokens[max(dur_s - 1, tail_end - 1)].end
             add(_TimerMatch(None, what, True, (tokens[span_s].start, end_char)))
 
+    # `remind me to <what> in <duration>` (task-first, #178/#190): match the trailing `in <duration>`
+    # before suffix triggers can hijack a timer mentioned inside `<what>`.
+    n_tok = len(tokens)
+    for i in range(n_tok - 4):
+        if tokens[i].low == "remind" and tokens[i + 1].low == "me" and tokens[i + 2].low == "to":
+            if _has_overlap(claimed, (tokens[i].start, tokens[i + 2].end)):
+                continue
+            sent_end = n_tok
+            for j in range(i + 3, n_tok):
+                if tokens[j].low in (".", "!", "?", ";", "।"):
+                    sent_end = j
+                    break
+            matched_task_first = False
+            for j in range(sent_end - 1, i + 3, -1):
+                if tokens[j].low in _TAIL_SKIP:
+                    continue
+                if (hit := dur_by_start.get(j + 1)) is None and (hit := dur_by_end.get(j + 1)) is None:
+                    continue
+                if (hit := dur_by_end.get(j + 1)) is None:
+                    continue
+                secs, dur_s, dup = hit
+                if dur_s <= i + 3 or tokens[dur_s - 1].low != "in":
+                    continue
+                in_tok = dur_s - 1
+                what = text[tokens[i + 3].start : tokens[in_tok].start].strip(" ,")
+                if not what:
+                    continue
+                if dup or _tail_has_unparsed_duration(tokens, j + 1):
+                    end_char = tokens[max(dur_s, _unreadable_tail_end(tokens, j + 1) - 1)].end
+                    add(_TimerMatch(None, what, True, (tokens[i].start, end_char)))
+                else:
+                    add(_TimerMatch(secs, what, False, (tokens[i].start, tokens[j].end)))
+                matched_task_first = True
+                break
+            if matched_task_first:
+                continue
+
     # 1. Suffix triggers next (handles "set a 5 minute timer for pasta").
     for dur_end, span_end in _match_suffix_triggers(tokens, dur_by_start):
         if dur_end <= 0:
@@ -1221,7 +1258,6 @@ _COMPOUND_HM = r"(\d{1,3})\s*(?:hours?|hrs?)\s+(?:and\s+)?(\d{1,3})\s*min(?:ute)
 
 def _extract_duration(text: str) -> tuple[int | None, str | None, tuple[int, int] | None]:
     """Extract a timer duration (in seconds), optional 'to <what>' label, and matched span from `text`."""
-<<<<<<< HEAD
     matches = _detect_timers(text, allow_questions=True)
     if matches:
         tm = matches[0]
@@ -1236,41 +1272,6 @@ def _extract_duration(text: str) -> tuple[int | None, str | None, tuple[int, int
             secs, end, dup = by_start[s]
             if not dup and secs > 0:
                 return secs, None, (tokens[s].start, tokens[end - 1].end)
-=======
-    # Check outer "remind me" forms before generic timer/alarm patterns so a timer mentioned inside the
-    # task label never hijacks the reminder's duration or drops its label.
-    if m := re.search(rf"\bremind me in\s+{_COMPOUND_HM}(?:\s+to\s+(?P<what>[^.!?]{{1,60}}))?", text, re.I):
-        what = (m.group("what") or "").strip(" ,") or None
-        return int(m[1]) * 3600 + int(m[2]) * 60, what, m.span()
-    if m := _TIMER[0].search(text):
-        what = (m.group("what") or "").strip(" ,") or None
-        return _seconds(m.group("n"), m.group("unit")), what, m.span()
-    if m := re.search(rf"\bremind me to\s+(?P<what>[^.!?]{{1,60}})\s+in\s+{_COMPOUND_HM}\b", text, re.I):
-        what = (m.group("what") or "").strip(" ,") or None
-        return int(m[2]) * 3600 + int(m[3]) * 60, what, m.span()
-    if m := _TIMER[1].search(text):
-        what = (m.group("what") or "").strip(" ,") or None
-        return _seconds(m.group("n"), m.group("unit")), what, m.span()
-    if m := re.search(
-        r"(?<![\d.])(\d{1,6})\s*(सेकंड|मिनट|घंटे|घंटा)\s*(?:का |की |के |वाले |वाला )?(?:टाइमर|अलार्म|बाद याद दिला)", text
-    ):
-        return int(m[1]) * {"सेकंड": 1, "मिनट": 60, "घंटे": 3600, "घंटा": 3600}[m[2]], None, m.span()
-    if m := re.search(rf"\b(?:timer for\s+)?{_COMPOUND_HM}\b", text, re.I):
-        if re.search(r"\b(?:timer|alarm)\b", text, re.I):
-            what = None
-            if tail := re.match(r"\s+to ([^.!?]{1,60})", text[m.end() :], re.I):
-                what = tail[1].strip()
-            return int(m[1]) * 3600 + int(m[2]) * 60, what, m.span()
-    if m := _HALF_HOUR.search(text):
-        return 1800, None, m.span()
-    for rx in _TIMER[2:]:
-        if m := rx.search(text):
-            what = (m.groupdict().get("what") or "").strip(" ,") or None
-            return _seconds(m.group("n"), m.group("unit")), what, m.span()
-    # Also match standalone duration right before "wala/wale/ka/ki/ke timer" or "for X minutes"
-    if m := re.search(rf"\b{_N}[\s-]*{_UNIT}\s+(?:(?:wala|wale|wali|ka|ki|ke)\s+)?(?:timer|alarm)s?\b", text, re.I):
-        return _seconds(m.group("n"), m.group("unit")), None, m.span()
->>>>>>> main
     return None, None, None
 
 
