@@ -716,7 +716,8 @@ class Hub:
                 self._spawn(self._after_confirm(call, requester, turn_id))
         found.reply = answer(text, lang, found, result)
         if found.asks_delay and requester and requester.role == "ui":
-            requester.pending_delay = self.character.id, time.monotonic() + 90, " ".join(text.split())[:100]
+            delay_label = found.delay_subject if found.delay_subject is not None else " ".join(text.split())[:100]
+            requester.pending_delay = self.character.id, time.monotonic() + 90, delay_label
         return found
 
     def on_tool_confirm(self, call_id: str, approved: bool) -> None:
