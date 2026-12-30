@@ -49,9 +49,11 @@ def standalone(text: str) -> str:
 def _describe_timer(t: dict, *, hindi: bool, hinglish: bool) -> str:
     dur = label(t["seconds"])
     name = t.get("label") or ""
+    paused = " (रुका हुआ)" if hindi else " (ruka hua)" if hinglish else " (paused)"
+    suffix = paused if t.get("paused") else ""
     if hindi:
-        return f"{dur} टाइमर ({name})" if name else f"{dur} टाइमर"
-    return f"{dur} timer for {name}" if name else f"{dur} timer"
+        return (f"{dur} टाइमर ({name})" if name else f"{dur} टाइमर") + suffix
+    return (f"{dur} timer for {name}" if name else f"{dur} timer") + suffix
 
 
 def answer(
@@ -108,6 +110,67 @@ def answer(
                 f"Running timers: {joined}.",
                 f"चल रहे टाइमर: {joined}।",
                 f"Chal rahe timers: {joined}.",
+            )
+        if call.tool in {"timer.pause", "timer.resume", "timer.extend"}:
+            action = result.get("action", call.tool.removeprefix("timer."))
+            if result.get("ambiguous"):
+                joined = ", ".join(_describe_timer(t, hindi=hindi, hinglish=mixed) for t in result["matches"])
+                return say(
+                    f"Which one did you mean? {joined}. I have not changed any of them.",
+                    f"आपका मतलब किससे था? {joined}। मैंने किसी को नहीं बदला।",
+                    f"Aapka matlab kis se tha? {joined}. Maine kisi ko nahi badla.",
+                )
+            if result.get("notFound"):
+                return say(
+                    "I could not find a matching timer, so I have not changed anything.",
+                    "ऐसा कोई टाइमर नहीं मिला, इसलिए मैंने कुछ नहीं बदला।",
+                    "Aisa koi timer nahi mila, isliye maine kuch nahi badla.",
+                )
+            if result.get("wrongState"):
+                if action == "pause":
+                    return say(
+                        "That timer is already paused.",
+                        "वह टाइमर पहले से रुका हुआ है।",
+                        "Woh timer pehle se ruka hua hai.",
+                    )
+                return say(
+                    "That timer is not paused.",
+                    "वह टाइमर रुका हुआ नहीं है।",
+                    "Woh timer ruka hua nahi hai.",
+                )
+            if result.get("tooLong"):
+                return say(
+                    "That would take the timer past 24 hours, so I have not changed it.",
+                    "इससे टाइमर 24 घंटे से आगे चला जाएगा, इसलिए मैंने उसे नहीं बदला।",
+                    "Isse timer 24 ghante se aage chala jayega, isliye maine use nahi badla.",
+                )
+            if result.get("changed"):
+                timers = result.get("timers") or []
+                rem = ", ".join(
+                    format_remaining(t["remainingSeconds"], hindi=hindi, hinglish=mixed) for t in timers
+                )
+                if action == "pause":
+                    return say(
+                        f"Paused. About {rem} left.",
+                        f"रोक दिया। लगभग {rem} बाकी हैं।",
+                        f"Rok diya. Lagbhag {rem} bache hain.",
+                    )
+                if action == "resume":
+                    return say(
+                        f"Resumed. About {rem} left.",
+                        f"फिर चालू कर दिया। लगभग {rem} बाकी हैं।",
+                        f"Phir chalu kar diya. Lagbhag {rem} bache hain.",
+                    )
+                added = format_remaining(result.get("addedSeconds") or 0, hindi=hindi, hinglish=mixed)
+                return say(
+                    f"Added {added}. About {rem} left now.",
+                    f"{added} और जोड़ दिए। अब लगभग {rem} बाकी हैं।",
+                    f"{added} aur jod diye. Ab lagbhag {rem} bache hain.",
+                )
+            return say(
+                "No timers are running or paused.",
+                "कोई टाइमर चल या रुका नहीं है।",
+                "Koi timer chal ya ruka nahi hai.",
             )
         if call.tool == "timer.cancel" and "cancelled" in result:
             if result.get("ambiguous"):
