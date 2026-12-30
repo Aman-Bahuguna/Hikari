@@ -6,7 +6,7 @@ import re
 from datetime import datetime
 
 from .text.language import has_devanagari
-from .tools import Detected
+from .tools import Detected, format_remaining, label
 
 # Only answer standalone requests here. A question *about* a tool, creative writing,
 # or a command with a second request still needs the conversation engine.
@@ -46,12 +46,27 @@ def standalone(text: str) -> str:
     return _LEAD.sub("", text).removesuffix(" please").strip(" ,")
 
 
+def _describe_timer(t: dict, *, hindi: bool, hinglish: bool) -> str:
+    dur = label(t["seconds"])
+    name = t.get("label") or ""
+    if hindi:
+        return f"{dur} टाइमर ({name})" if name else f"{dur} टाइमर"
+    return f"{dur} timer for {name}" if name else f"{dur} timer"
+
+
 def answer(
     text: str, language: str, found: Detected, result: dict | None = None, *, now: datetime | None = None
 ) -> str | None:
     """Use only completed call results. Never turn a detected intention into a success claim."""
     s = standalone(text)
-    if not s or re.search(r"\b(?:and|then|also|aur|but|or|instead|don't|never)\b|[;?!]| और | मत ", s):
+    # "5 minutes and 30 seconds" / "an hour and a half" use `and`/`और` inside one timer duration, not a second clause.
+    check = standalone(f"{text[: found.timer_span[0]]} {text[found.timer_span[1] :]}") if found.timer_span else s
+    if not s or re.search(r"\b(?:and|then|also|aur|but|or|instead|don't|never)\b|[;?!]| और | मत ", check):
+        return None
+    if found.calls and len(found.calls) == 1 and (subj := found.calls[0].args.get("label")):
+        if re.search(r"\b(?:and|then|also|aur|but|or|instead|don't|never)\b|[;?!]| और | मत ", subj.lower()):
+            return None
+    if re.search(r"[;?!]|\b(?:don't|never)\b| मत ", s):
         return None
     hindi = language == "hi" or (language == "hinglish" and has_devanagari(text))
     mixed = language == "hinglish" and not hindi
@@ -60,11 +75,64 @@ def answer(
         return hi if hindi else hinglish if mixed else en
 
     if found.calls:
-        if len(found.calls) != 1 or result is None:
+        if len(found.calls) != 1 or result is None or found.multi_note:
             return None
         call = found.calls[0]
+        if call.tool == "timer.status" and "timers" in result:
+            total = result.get("total", len(result["timers"]))
+            timers = result["timers"]
+            if total == 0:
+                return say("No timers are running.", "कोई टाइमर नहीं चल रहा।", "Koi timer nahi chal raha.")
+            if not timers:
+                return say(
+                    "I couldn't find a matching timer running.",
+                    "ऐसा कोई टाइमर नहीं चल रहा।",
+                    "Aisa koi timer nahi chal raha.",
+                )
+            if len(timers) == 1:
+                t = timers[0]
+                rem = format_remaining(t["remainingSeconds"], hindi=hindi, hinglish=mixed)
+                desc = _describe_timer(t, hindi=hindi, hinglish=mixed)
+                return say(
+                    f"About {rem} left on your {desc}.",
+                    f"आपके {desc} में लगभग {rem} बाकी हैं।",
+                    f"Aapke {desc} mein lagbhag {rem} bache hain.",
+                )
+            parts = [
+                f"{_describe_timer(t, hindi=hindi, hinglish=mixed)} "
+                f"({format_remaining(t['remainingSeconds'], hindi=hindi, hinglish=mixed)})"
+                for t in timers
+            ]
+            joined = ", ".join(parts)
+            return say(
+                f"Running timers: {joined}.",
+                f"चल रहे टाइमर: {joined}।",
+                f"Chal rahe timers: {joined}.",
+            )
         if call.tool == "timer.cancel" and "cancelled" in result:
+            if result.get("ambiguous"):
+                matches = result.get("matches") or []
+                options = ", ".join(_describe_timer(t, hindi=hindi, hinglish=mixed) for t in matches)
+                return say(
+                    f"More than one timer matches: {options}. Which one should I cancel?",
+                    f"एक से ज़्यादा टाइमर मेल खाते हैं: {options}। कौन सा बंद करूँ?",
+                    f"Ek se zyada timer match karte hain: {options}. Kaun sa band karoon?",
+                )
+            if result.get("notFound"):
+                return say(
+                    "I couldn't find a matching timer to cancel.",
+                    "बंद करने के लिए वैसा कोई टाइमर नहीं मिला।",
+                    "Band karne ke liye waisa koi timer nahi mila.",
+                )
             if result["cancelled"]:
+                cancelled_list = result.get("cancelledTimers") or []
+                if result["cancelled"] == 1 and len(cancelled_list) == 1:
+                    desc = _describe_timer(cancelled_list[0], hindi=hindi, hinglish=mixed)
+                    return say(
+                        f"Cancelled your {desc}.",
+                        f"आपका {desc} बंद कर दिया।",
+                        f"Aapka {desc} band kar diya.",
+                    )
                 return say("Timers cancelled.", "टाइमर बंद कर दिए।", "Timers band kar diye.")
             return say("No timers are running.", "कोई टाइमर नहीं चल रहा।", "Koi timer nahi chal raha.")
         if call.tool == "timer.set" and result.get("seconds") == call.args["seconds"]:
@@ -80,9 +148,17 @@ def answer(
                 f"Timer shuru ho gaya. {dur} baad yaad dilaungi.",
             )
         return None
+    if found.asks_delay and not found.multi_note and len(found.notes) <= 1:
+        return say(
+            "How long should I set the timer for?",
+            "कितनी देर का टाइमर लगाऊँ?",
+            "Kitni der ka timer lagaun?",
+        )
     if _WEATHER.fullmatch(s):
         return say("I can't check live weather.", "मौसम की ताज़ा जानकारी नहीं है।", "Live weather available nahi hai.")
-    if _REMINDER.match(s) or re.search(r"(?:मुझे )?(?:reminder|रिमाइंडर) चाहिए$|reminder chahiye$", s):
+    if not found.multi_note and (
+        _REMINDER.match(s) or re.search(r"(?:मुझे )?(?:reminder|रिमाइंडर) चाहिए$|reminder chahiye$", s)
+    ):
         found.asks_delay = True
         return say(
             "How long from now? I can set a timer for up to 24 hours while Hikari stays open.",

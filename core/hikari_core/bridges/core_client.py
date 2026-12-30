@@ -91,13 +91,20 @@ class CoreClient:
                 raise CoreError(f"can't reach the core at {self.url}: {e}") from e
 
     async def select_character(
-        self, id_: str, display_name: str, persona: str, default_language: str | None = None
+        self,
+        id_: str,
+        display_name: str,
+        persona: str,
+        default_language: str | None = None,
+        voice: dict | None = None,
     ) -> None:
         """Send `character.select`, as the desktop app does on a switch. The core keeps one active character, so this
         switches it everywhere (the desktop app included)."""
-        payload = {"id": id_, "displayName": display_name, "persona": persona}
+        payload: dict = {"id": id_, "displayName": display_name, "persona": persona}
         if default_language:
             payload["defaultLanguage"] = default_language
+        if voice:
+            payload["voice"] = voice
         async with self._lock:  # never in the middle of a bridge turn (a switch cancels the running turn)
             try:
                 await asyncio.wait_for(self._hello_only([_env("character.select", payload)]), 10)

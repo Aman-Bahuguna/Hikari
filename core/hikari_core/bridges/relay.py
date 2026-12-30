@@ -231,7 +231,9 @@ class Relay:
         if pack is None:
             return f"No character called {arg!r}. /persona lists them."
         try:
-            await self.core.select_character(pack.id, pack.display_name, pack.persona, pack.default_language)
+            await self.core.select_character(
+                pack.id, pack.display_name, pack.persona, pack.default_language, pack.voice
+            )
         except CoreError as e:
             log.warning("persona: %s", e)
             return "(Hikari isn't answering right now. Is the core running on the Mac? `pnpm core`)"
