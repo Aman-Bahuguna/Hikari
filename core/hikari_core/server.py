@@ -1108,53 +1108,53 @@ class Hub:
                         **({"label": subject} if subject else {}),
                         "endsAt": ends_at,
                     }
-                case "timer.pause" | "timer.resume" | "timer.extend":
-                result = self._change_timer(call, requester)
-            case "timer.status":
-                    now = time.time()
-                    matched = self._match_timers(call.args.get("seconds"), call.args.get("label"))
-                    result = {
-                        "timers": [self._timer_summary_dict(t, now) for t in matched],
-                        "total": len(self._timers),
-                        "matched": len(matched),
-                    }
-                case "timer.cancel":
-                    now = time.time()
-                    if not self._timers:
-                        result = {"cancelled": 0, "remaining": 0}
-                    elif call.args.get("all"):
-                        cancelled = [self._timer_summary_dict(t, now) for t in self._timers.values()]
-                        for t in self._timers.values():
-                            if t.task is not None:
-                                   t.task.cancel()
-                        self._timers.clear()
-                        self._save_timers()
-                        result = {"cancelled": len(cancelled), "remaining": 0, "cancelledTimers": cancelled}
-                    else:
-                        target_seconds = call.args.get("seconds")
-                        target_label = call.args.get("label")
-                        matches = self._match_timers(target_seconds, target_label)
-                        if len(matches) == 0:
-                            result = {"cancelled": 0, "notFound": True, "remaining": len(self._timers)}
-                        elif len(matches) > 1:
-                            result = {
-                                "cancelled": 0,
-                                "ambiguous": True,
-                                "remaining": len(self._timers),
-                                "matches": [self._timer_summary_dict(t, now) for t in matches],
-                            }
-                        else:
-                            chosen = matches[0]
-                            if chosen.task is not None:
-                                chosen.task.cancel()
-                            self._timers.pop(chosen.id, None)
+                        case "timer.pause" | "timer.resume" | "timer.extend":
+                            result = self._change_timer(call, requester)
+                        case "timer.status":
+                        now = time.time()
+                        matched = self._match_timers(call.args.get("seconds"), call.args.get("label"))
+                        result = {
+                            "timers": [self._timer_summary_dict(t, now) for t in matched],
+                            "total": len(self._timers),
+                            "matched": len(matched),
+                        }
+                    case "timer.cancel":
+                        now = time.time()
+                        if not self._timers:
+                            result = {"cancelled": 0, "remaining": 0}
+                        elif call.args.get("all"):
+                            cancelled = [self._timer_summary_dict(t, now) for t in self._timers.values()]
+                            for t in self._timers.values():
+                                if t.task is not None:
+                                       t.task.cancel()
+                            self._timers.clear()
                             self._save_timers()
-                            result = {
-                                "cancelled": 1,
-                                "remaining": len(self._timers),
-                                "cancelledTimers": [self._timer_summary_dict(chosen, now)],
-                            }
-                case _:
+                            result = {"cancelled": len(cancelled), "remaining": 0, "cancelledTimers": cancelled}
+                        else:
+                            target_seconds = call.args.get("seconds")
+                            target_label = call.args.get("label")
+                            matches = self._match_timers(target_seconds, target_label)
+                            if len(matches) == 0:
+                                result = {"cancelled": 0, "notFound": True, "remaining": len(self._timers)}
+                            elif len(matches) > 1:
+                                result = {
+                                    "cancelled": 0,
+                                    "ambiguous": True,
+                                    "remaining": len(self._timers),
+                                    "matches": [self._timer_summary_dict(t, now) for t in matches],
+                                }
+                            else:
+                                chosen = matches[0]
+                                if chosen.task is not None:
+                                    chosen.task.cancel()
+                                self._timers.pop(chosen.id, None)
+                                self._save_timers()
+                                result = {
+                                    "cancelled": 1,
+                                    "remaining": len(self._timers),
+                                    "cancelledTimers": [self._timer_summary_dict(chosen, now)],
+                                }
+                    case _:
                     raise ValueError(f"unknown tool {call.tool}")
         except Exception as e:  # noqa: BLE001 — reported to the app, never raised into the turn
             log.warning("tool call %s failed: %s", call.call_id, e)
