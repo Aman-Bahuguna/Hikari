@@ -126,16 +126,55 @@ shell can read a saved key with `security find-generic-password -s com.hikari.co
 
 ### Other options
 
-Each flag can also be set with an environment variable.
+Every setting the core reads, from `hikari_core/config.py` (`from_env_and_args`).
+A flag beats its environment variable, which beats the default. Rows with no
+flag are environment-only, so `--help` does not show them. API keys are read
+from `HIKARI_KEY_<PROVIDER>` (for example `HIKARI_KEY_GROQ`); never commit one.
 
-| Flag | Env | Default |
-|---|---|---|
-| `--port` | `HIKARI_PORT` | `8765` |
-| `--stt` | `HIKARI_STT` | `hima`: Hima-ASR, ~0.15 s, 11 Indic languages + English, Hindi words in Devanagari with English kept in Latin. `whisper`: mlx-whisper, ~1.4 s, any language. `hima` falls back to Whisper if `mlx-lm` is missing. Without `--stt`, a Whisper `--stt-model` (or an older `HIKARI_STT_MODEL`) selects `whisper` |
-| `--stt-model` | `HIKARI_STT_MODEL` | the chosen engine's repo: `Prahaladha/hima-asr-mlx-4bit` (pinned revision) or `mlx-community/whisper-large-v3-turbo-q4` |
-| `--voice-en` / `--voice-hi` | `HIKARI_VOICE_EN` / `HIKARI_VOICE_HI` | `af_heart` / `hf_alpha` ([Kokoro voices](https://huggingface.co/hexgrad/Kokoro-82M/blob/main/VOICES.md)) |
-| `--tts-device` | `HIKARI_TTS_DEVICE` | `cpu` (`mps` is faster on its own, but competes with Ollama for the GPU) |
-| `--log-level` | `HIKARI_LOG_LEVEL` | `INFO` |
+**Conversation**
+
+| Flag | Env | Default | What it does |
+|---|---|---|---|
+| `--llm-provider` | `HIKARI_LLM_PROVIDER` | `ollama` | Main LLM provider; see [Choosing the LLM](#choosing-the-llm) |
+| `--llm-model` | `HIKARI_LLM_MODEL` | the provider's default (`qwen3.5:4b` for Ollama) | Model id for the main provider |
+| `--llm-base-url` | `HIKARI_LLM_BASE_URL` | the provider's preset URL | Any OpenAI-compatible server; see above |
+| `--llm-fallback` | `HIKARI_LLM_FALLBACK` | `auto` | Failover providers in order; `none` turns it off; see above |
+| `--llm-num-ctx` | `HIKARI_LLM_NUM_CTX` | `8192` | Context size in tokens; the oldest history is dropped to fit it |
+| — | `HIKARI_LANGUAGE` | `auto` | Conversation language hint |
+| `--no-proactive` | `HIKARI_PROACTIVE` | on (`1`; `0` turns it off) | She speaks first now and then; see [Speaking first](#speaking-first-m7) |
+
+**Speech**
+
+| Flag | Env | Default | What it does |
+|---|---|---|---|
+| `--engines` | `HIKARI_ENGINES` | `auto` | `auto`, `say` or `mock`; see [Without the models](#without-the-models) |
+| `--stt` | `HIKARI_STT` | `hima` (`whisper` when `--stt-model` names a Whisper model) | Speech-to-text engine: Hima-ASR, or mlx-whisper for any language |
+| `--stt-model` | `HIKARI_STT_MODEL` | the chosen engine's repo: `Prahaladha/hima-asr-mlx-4bit` (pinned revision) or `mlx-community/whisper-large-v3-turbo-q4` | Model repo for the chosen `--stt` engine |
+| — | `HIKARI_STT_PROVIDER` | `local` | Cloud speech-to-text provider instead of the local engine |
+| — | `HIKARI_TTS_PROVIDER` | `local` | Cloud text-to-speech provider instead of Kokoro/`say` |
+| — | `HIKARI_TTS_MODEL` | empty (the cloud provider's default) | Model for a cloud `HIKARI_TTS_PROVIDER` |
+| `--voice-en` / `--voice-hi` | `HIKARI_VOICE_EN` / `HIKARI_VOICE_HI` | `af_heart` / `hf_alpha` | [Kokoro voices](https://huggingface.co/hexgrad/Kokoro-82M/blob/main/VOICES.md) for English / Hindi |
+| `--tts-device` | `HIKARI_TTS_DEVICE` | `cpu` | Kokoro device; `mps` is faster alone but competes with Ollama for the GPU |
+| `--no-tts-cache` | `HIKARI_TTS_CACHE` | on (`1`; `0` turns it off) | Replay short chunks already synthesised; off synthesises every chunk (benchmarking) |
+| `--output-latency-ms` | `HIKARI_OUTPUT_LATENCY_MS` | `160` | The app's audio output latency, for the always-listening echo guard |
+
+**Memory**
+
+| Flag | Env | Default | What it does |
+|---|---|---|---|
+| `--no-memory` | `HIKARI_MEMORY` | on (`1`; `0` turns it off) | Long-term memory between conversations; see [Long-term memory](#long-term-memory) |
+| `--memory-db` | `HIKARI_MEMORY_DB` | `~/Library/Application Support/Hikari/memory.sqlite3` (`:memory:` with `--engines mock` or a replay) | Long-term memory file; `:memory:` keeps nothing |
+| — | `HIKARI_EMBED_MODEL` | `embeddinggemma` (off with `--engines mock` or a replay) | Ollama embedding model for semantic memory recall |
+| — | `HIKARI_VOICE_DB` | `~/Library/Application Support/Hikari/voices.sqlite3` (`:memory:` with `--engines mock` or a replay) | Voice-profile database file; `--memory-db` doesn't move it |
+
+**General and testing**
+
+| Flag | Env | Default | What it does |
+|---|---|---|---|
+| `--port` | `HIKARI_PORT` | `8765` | WebSocket port (`ws://127.0.0.1:<port>/ws`) |
+| — | `HIKARI_PROFILE` | `auto` | Resource profile (`lite`, `standard` or `max`); `auto` picks from installed RAM |
+| `--log-level` | `HIKARI_LOG_LEVEL` | `INFO` | Log verbosity |
+| `--replay-turn` | `HIKARI_REPLAY_TURN` | unset | Replay a recorded JSONL turn; see [Replay a recorded turn](#replay-a-recorded-turn) |
 
 ## Mood
 
