@@ -40,6 +40,7 @@ from .prompt import cache_window, system_prompt
 from .protocol import PAYLOADS, PROTOCOL_VERSION
 from .replay import Recording, ReplayTurn
 from .tools import (
+    MAX_TIMER_S,
     Call,
     Detected,
     countdown_reply,
@@ -141,6 +142,9 @@ class RunningTimer:
     ends_at: float  # wall-clock epoch seconds (time.time()) so timers survive a core restart
     task: asyncio.Task | None = None
     paused_remaining: float | None = None  # set only while paused; no task is scheduled then
+
+    def remaining(self, now: float) -> float:
+        return self.ends_at - now if self.paused_remaining is None else self.paused_remaining
 
 
 def _timers_path(cfg: Config) -> Path | None:
@@ -768,12 +772,13 @@ class Hub:
                 result = await self._run_tool(call, requester, turn_id)
                 if result is None:
                     found.notes = ["(The requested tool failed. Tell them it did not run.)"]
-                elif call.tool in ("timer.status", "timer.cancel"):
-                    note = (
-                        self._timer_status_note(result)
-                        if call.tool == "timer.status"
-                        else self._timer_cancel_note(result)
-                    )
+                elif call.tool != "timer.set":
+                    if call.tool == "timer.status":
+                        note = self._timer_status_note(result)
+                    elif call.tool == "timer.cancel":
+                        note = self._timer_cancel_note(result)
+                    else:
+                        note = self._timer_change_note(result)
                     if len(found.calls) == 1:
                         found.notes = [note]
                     else:
@@ -796,7 +801,7 @@ class Hub:
             "label": timer.label,
             "seconds": timer.seconds,
             "endsAt": timer.ends_at,
-            "remainingSeconds": max(0, int(round(timer.paused_remaining if timer.paused_remaining is not None else timer.ends_at - now))),
+            "remainingSeconds": max(0, int(round(timer.remaining(now)))),
             "paused": timer.paused_remaining is not None,
         }
 
@@ -841,7 +846,8 @@ class Hub:
         action = result.get("action", "change")
         if result.get("ambiguous"):
             opts = ", ".join(
-                f"{label(t['seconds'])} timer" + (f" ({t['label']})" if t.get("label") else "")
+                f"{label(t['seconds'])} timer"
+                + (f" ({t['label']})" if t.get("label") else "")
                 + (" (paused)" if t.get("paused") else "")
                 for t in result.get("matches") or []
             )
@@ -855,10 +861,12 @@ class Hub:
             return "(Adding that much would take the timer past 24 hours. Nothing was changed; tell them briefly.)"
         if result.get("changed"):
             left = ", ".join(format_remaining(t["remainingSeconds"]) for t in result.get("timers") or [])
-            return f"(You {action}d the requested timer(s); {left} left. Say so in a few words.)"
+            done = {"pause": "paused", "resume": "resumed"}.get(action, "added time to")
+            return f"(You {done} the requested timer(s); {left} left. Say so in a few words.)"
         return "(They asked you to change a timer, but none is running or paused. Tell them briefly.)"
 
     def _change_timer(self, call: Call, requester: Client | None) -> dict:
+        """Pause, resume or add time to one timer, or to all of them. Anything unclear changes nothing."""
         action = call.tool.removeprefix("timer.")
         if not self._timers:
             return {"changed": 0, "remaining": 0, "action": action}
@@ -894,24 +902,20 @@ class Hub:
                 "remaining": len(self._timers),
                 "action": action,
             }
-        add = int(call.args.get("add_seconds") or 0) if action == "extend" else 0
-        def remaining_of(t: RunningTimer) -> float:
-            return t.paused_remaining if t.paused_remaining is not None else t.ends_at - now
-        if action == "extend" and (add <= 0 or any(remaining_of(t) + add > 24 * 3600 for t in eligible)):
+        add = int(call.args["add_seconds"]) if action == "extend" else 0
+        if action == "extend" and any(t.remaining(now) + add > MAX_TIMER_S for t in eligible):
             return {"changed": 0, "tooLong": True, "remaining": len(self._timers), "action": action}
         for timer in eligible:
             if timer.task is not None:
                 timer.task.cancel()
                 timer.task = None
             if action == "pause":
-                timer.paused_remaining = max(0.0, timer.ends_at - now)
+                timer.paused_remaining = max(1.0, timer.ends_at - now)  # one that is about to ring keeps a second
             elif action == "resume":
                 delay = timer.paused_remaining or 0.0
                 timer.paused_remaining = None
                 timer.ends_at = now + delay
-                timer.task = self._spawn(
-                    self._ring(timer.id, timer.seconds, timer.label, delay, requester)
-                )
+                timer.task = self._spawn(self._ring(timer.id, timer.seconds, timer.label, delay, requester))
             elif timer.paused_remaining is not None:
                 timer.paused_remaining += add
                 timer.ends_at = now + timer.paused_remaining
@@ -984,7 +988,7 @@ class Hub:
                 not math.isfinite(ends_at)
                 or seconds <= 0
                 or ends_at <= 0
-                or (paused is not None and (not math.isfinite(paused) or not 0 < paused <= 24 * 3600))
+                or (paused is not None and (not math.isfinite(paused) or not 0 < paused <= MAX_TIMER_S))
             ):
                 log.warning("skipping invalid timer entry #%d: seconds=%r ends_at=%r", idx, seconds, ends_at)
                 continue
@@ -1108,53 +1112,53 @@ class Hub:
                         **({"label": subject} if subject else {}),
                         "endsAt": ends_at,
                     }
-                        case "timer.pause" | "timer.resume" | "timer.extend":
-                            result = self._change_timer(call, requester)
-                        case "timer.status":
-                        now = time.time()
-                        matched = self._match_timers(call.args.get("seconds"), call.args.get("label"))
-                        result = {
-                            "timers": [self._timer_summary_dict(t, now) for t in matched],
-                            "total": len(self._timers),
-                            "matched": len(matched),
-                        }
-                    case "timer.cancel":
-                        now = time.time()
-                        if not self._timers:
-                            result = {"cancelled": 0, "remaining": 0}
-                        elif call.args.get("all"):
-                            cancelled = [self._timer_summary_dict(t, now) for t in self._timers.values()]
-                            for t in self._timers.values():
-                                if t.task is not None:
-                                       t.task.cancel()
-                            self._timers.clear()
-                            self._save_timers()
-                            result = {"cancelled": len(cancelled), "remaining": 0, "cancelledTimers": cancelled}
+                case "timer.pause" | "timer.resume" | "timer.extend":
+                    result = self._change_timer(call, requester)
+                case "timer.status":
+                    now = time.time()
+                    matched = self._match_timers(call.args.get("seconds"), call.args.get("label"))
+                    result = {
+                        "timers": [self._timer_summary_dict(t, now) for t in matched],
+                        "total": len(self._timers),
+                        "matched": len(matched),
+                    }
+                case "timer.cancel":
+                    now = time.time()
+                    if not self._timers:
+                        result = {"cancelled": 0, "remaining": 0}
+                    elif call.args.get("all"):
+                        cancelled = [self._timer_summary_dict(t, now) for t in self._timers.values()]
+                        for t in self._timers.values():
+                            if t.task is not None:
+                                t.task.cancel()
+                        self._timers.clear()
+                        self._save_timers()
+                        result = {"cancelled": len(cancelled), "remaining": 0, "cancelledTimers": cancelled}
+                    else:
+                        target_seconds = call.args.get("seconds")
+                        target_label = call.args.get("label")
+                        matches = self._match_timers(target_seconds, target_label)
+                        if len(matches) == 0:
+                            result = {"cancelled": 0, "notFound": True, "remaining": len(self._timers)}
+                        elif len(matches) > 1:
+                            result = {
+                                "cancelled": 0,
+                                "ambiguous": True,
+                                "remaining": len(self._timers),
+                                "matches": [self._timer_summary_dict(t, now) for t in matches],
+                            }
                         else:
-                            target_seconds = call.args.get("seconds")
-                            target_label = call.args.get("label")
-                            matches = self._match_timers(target_seconds, target_label)
-                            if len(matches) == 0:
-                                result = {"cancelled": 0, "notFound": True, "remaining": len(self._timers)}
-                            elif len(matches) > 1:
-                                result = {
-                                    "cancelled": 0,
-                                    "ambiguous": True,
-                                    "remaining": len(self._timers),
-                                    "matches": [self._timer_summary_dict(t, now) for t in matches],
-                                }
-                            else:
-                                chosen = matches[0]
-                                if chosen.task is not None:
-                                    chosen.task.cancel()
-                                self._timers.pop(chosen.id, None)
-                                self._save_timers()
-                                result = {
-                                    "cancelled": 1,
-                                    "remaining": len(self._timers),
-                                    "cancelledTimers": [self._timer_summary_dict(chosen, now)],
-                                }
-                    case _:
+                            chosen = matches[0]
+                            if chosen.task is not None:
+                                chosen.task.cancel()
+                            self._timers.pop(chosen.id, None)
+                            self._save_timers()
+                            result = {
+                                "cancelled": 1,
+                                "remaining": len(self._timers),
+                                "cancelledTimers": [self._timer_summary_dict(chosen, now)],
+                            }
+                case _:
                     raise ValueError(f"unknown tool {call.tool}")
         except Exception as e:  # noqa: BLE001 — reported to the app, never raised into the turn
             log.warning("tool call %s failed: %s", call.call_id, e)

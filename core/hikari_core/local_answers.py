@@ -146,9 +146,7 @@ def answer(
                 )
             if result.get("changed"):
                 timers = result.get("timers") or []
-                rem = ", ".join(
-                    format_remaining(t["remainingSeconds"], hindi=hindi, hinglish=mixed) for t in timers
-                )
+                rem = ", ".join(format_remaining(t["remainingSeconds"], hindi=hindi, hinglish=mixed) for t in timers)
                 if action == "pause":
                     return say(
                         f"Paused. About {rem} left.",
@@ -169,8 +167,8 @@ def answer(
                 )
             return say(
                 "No timers are running or paused.",
-                "कोई टाइमर चल या रुका नहीं है।",
-                "Koi timer chal ya ruka nahi hai.",
+                "अभी कोई टाइमर नहीं है।",
+                "Abhi koi timer nahi hai.",
             )
         if call.tool == "timer.cancel" and "cancelled" in result:
             if result.get("ambiguous"):

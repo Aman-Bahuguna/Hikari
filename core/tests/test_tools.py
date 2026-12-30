@@ -1082,6 +1082,56 @@ def test_timer_change_recognition():
     assert found == [] and "how much" in notes[0]
 
 
+def test_timer_change_reads_which_timer_and_how_much():
+    cases = (
+        (
+            "can you add 5 minutes and 30 seconds to the pasta timer",
+            "timer.extend",
+            {"label": "pasta", "add_seconds": 330},
+        ),
+        ("extend the timer 5 minutes", "timer.extend", {"add_seconds": 300}),
+        ("10 minute wale timer mein 5 minute jod do", "timer.extend", {"seconds": 600, "add_seconds": 300}),
+        ("टाइमर 5 मिनट ब\u095dा दो", "timer.extend", {"add_seconds": 300}),
+        ("टाइमर 5 मिनट ब\u0922\u093cा दो", "timer.extend", {"add_seconds": 300}),
+        ("10 मिनट वाला टाइमर फिर से शुरू करो", "timer.resume", {"seconds": 600}),
+        ("hold the timer", "timer.pause", {}),
+    )
+    for text, tool, args in cases:
+        assert calls(text, timers=1)[0] == [(tool, "read", args)], text
+    # The length only names the timer here, or is a new length: ask how much to add, and don't take the next
+    # "5 minutes" for a second timer.
+    for text in ("extend the timer", "extend my 10 minute timer", "increase my 10 minute timer to 15 minutes"):
+        found = detect(text, {}, timers=1)
+        assert not found.calls and not found.asks_delay and "how much" in found.notes[0], text
+
+
+def test_new_timers_are_not_taken_for_changes():
+    cases = {
+        "add a 10 minute timer": 600,
+        "add another 5 minute timer": 300,
+        "add a 10 minute timer to check the oven timer": 600,
+        "10 minute ka timer chalu karo": 600,
+        "10 मिनट का टाइमर चालू करो": 600,
+        "hold on, set a timer for 5 minutes": 300,
+        "pause the music and set a 10 minute timer": 600,
+        "set a timer for 10 minutes to pause the game": 600,
+        "set a timer for 10 minutes to add salt": 600,
+        "add milk to the list and set a timer for 3 minutes": 180,
+        "remind me in 10 minutes to pause the timer": 600,
+    }
+    for text, seconds in cases.items():
+        found = calls(text, timers=1)[0]
+        assert [(c[0], c[2]["seconds"]) for c in found] == [("timer.set", seconds)], text
+    for text in (
+        "timer mat roko",
+        "टाइमर मत रोको",
+        "टाइमर में 5 मिनट मत जोड़ो",
+        "continue the story until the timer rings",
+    ):
+        assert calls(text, timers=1)[0] == [], text
+    assert calls("is the timer paused?", timers=1)[0][0][0] == "timer.status"
+
+
 def test_hub_timer_pause_resume_and_extend(monkeypatch, assert_valid):
     app, llm = hub_app(monkeypatch, [])
     frames: list[dict] = []
@@ -1117,8 +1167,39 @@ def test_hub_timer_pause_resume_and_extend(monkeypatch, assert_valid):
         reqs, ress, said = ask("resume my 5 minute timer")
         assert ress[0]["result"]["changed"] == 0 and ress[0]["result"]["wrongState"] is True
         assert "not paused" in said
+        running = next(t for t in app.state.hub._timers.values() if t.seconds == 600)
+        before, old_task = running.ends_at, running.task
+        reqs, ress, said = ask("add 5 minutes to the 10 minute timer")
+        assert running.ends_at == before + 300 and running.task is not old_task
+        reqs, ress, said = ask("add 24 hours to the 10 minute timer")
+        assert ress[0]["result"]["tooLong"] is True and running.ends_at == before + 300 and "24 hours" in said
+        ask("pause all timers")
+        assert all(t.task is None for t in app.state.hub._timers.values())
+        ask("cancel all timers")
+        assert not app.state.hub._timers
         assert not llm.requests
     assert_valid(frames)
+
+
+def test_resumed_timer_rings_once(monkeypatch):
+    app, _ = hub_app(monkeypatch, [])
+    frames: list[dict] = []
+    with TestClient(app) as client, client.websocket_connect("/ws") as ws:
+        ws.send_json(env("hello", {"role": "ui", "protocolVersion": PROTOCOL_VERSION}))
+        ws.receive_json()
+
+        def ask(message: str):
+            ws.send_json(env("text.in", {"text": message}))
+            until(ws, lambda f: f["type"] == "tts.end" and f["payload"].get("reason") == "complete", frames)
+
+        ask("set a 5 minute timer")
+        ask("pause the timer")
+        (timer,) = app.state.hub._timers.values()
+        timer.paused_remaining = 0.2
+        ask("resume the timer")
+        until(ws, lambda f: f["type"] == "tts.chunk" and "Time’s up!" in f["payload"]["text"], frames)
+        assert not app.state.hub._timers
+    assert sum("Time’s up!" in f["payload"].get("text", "") for f in frames if f["type"] == "tts.chunk") == 1
 
 
 def test_paused_timer_survives_restart_without_ringing(tmp_path, assert_valid):
