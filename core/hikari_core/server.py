@@ -40,6 +40,7 @@ from .prompt import cache_window, system_prompt
 from .protocol import PAYLOADS, PROTOCOL_VERSION
 from .replay import Recording, ReplayTurn
 from .tools import (
+    MAX_TIMER_S,
     Call,
     Detected,
     countdown_reply,
@@ -139,7 +140,11 @@ class RunningTimer:
     label: str
     seconds: int
     ends_at: float  # wall-clock epoch seconds (time.time()) so timers survive a core restart
-    task: asyncio.Task
+    task: asyncio.Task | None = None
+    paused_remaining: float | None = None  # set only while paused; no task is scheduled then
+
+    def remaining(self, now: float) -> float:
+        return self.ends_at - now if self.paused_remaining is None else self.paused_remaining
 
 
 def _timers_path(cfg: Config) -> Path | None:
@@ -767,12 +772,13 @@ class Hub:
                 result = await self._run_tool(call, requester, turn_id)
                 if result is None:
                     found.notes = ["(The requested tool failed. Tell them it did not run.)"]
-                elif call.tool in ("timer.status", "timer.cancel"):
-                    note = (
-                        self._timer_status_note(result)
-                        if call.tool == "timer.status"
-                        else self._timer_cancel_note(result)
-                    )
+                elif call.tool != "timer.set":
+                    if call.tool == "timer.status":
+                        note = self._timer_status_note(result)
+                    elif call.tool == "timer.cancel":
+                        note = self._timer_cancel_note(result)
+                    else:
+                        note = self._timer_change_note(result)
                     if len(found.calls) == 1:
                         found.notes = [note]
                     else:
@@ -795,7 +801,8 @@ class Hub:
             "label": timer.label,
             "seconds": timer.seconds,
             "endsAt": timer.ends_at,
-            "remainingSeconds": max(0, int(round(timer.ends_at - now))),
+            "remainingSeconds": max(0, int(round(timer.remaining(now)))),
+            "paused": timer.paused_remaining is not None,
         }
 
     def _match_timers(self, seconds: int | None, target_label: str | None) -> list[RunningTimer]:
@@ -817,9 +824,10 @@ class Hub:
             f"{label(t['seconds'])} timer"
             + (f" ({t['label']})" if t.get("label") else "")
             + f": {format_remaining(t['remainingSeconds'])} left"
+            + (" (paused)" if t.get("paused") else "")
             for t in timers
         )
-        return f"(Running timers: {desc}. Answer from these exact remaining times.)"
+        return f"(Timers: {desc}. Answer from these exact remaining times.)"
 
     def _timer_cancel_note(self, result: dict) -> str:
         if result.get("ambiguous"):
@@ -834,13 +842,110 @@ class Hub:
             return "(You cancelled the requested timer(s). Say so in a few words.)"
         return "(They asked you to cancel a timer, but none is running. Tell them briefly.)"
 
+    def _timer_change_note(self, result: dict) -> str:
+        action = result.get("action", "change")
+        if result.get("ambiguous"):
+            opts = ", ".join(
+                f"{label(t['seconds'])} timer"
+                + (f" ({t['label']})" if t.get("label") else "")
+                + (" (paused)" if t.get("paused") else "")
+                for t in result.get("matches") or []
+            )
+            return f"(More than one timer matched: {opts}. Nothing was changed; ask which one they mean.)"
+        if result.get("notFound"):
+            return "(No timer matched what they asked to change. Nothing was changed; tell them briefly.)"
+        if result.get("wrongState"):
+            state = "already paused" if action == "pause" else "not paused"
+            return f"(The matching timer is {state}. Nothing was changed; tell them briefly.)"
+        if result.get("tooLong"):
+            return "(Adding that much would take the timer past 24 hours. Nothing was changed; tell them briefly.)"
+        if result.get("changed"):
+            left = ", ".join(format_remaining(t["remainingSeconds"]) for t in result.get("timers") or [])
+            done = {"pause": "paused", "resume": "resumed"}.get(action, "added time to")
+            return f"(You {done} the requested timer(s); {left} left. Say so in a few words.)"
+        return "(They asked you to change a timer, but none is running or paused. Tell them briefly.)"
+
+    def _change_timer(self, call: Call, requester: Client | None) -> dict:
+        """Pause, resume or add time to one timer, or to all of them. Anything unclear changes nothing."""
+        action = call.tool.removeprefix("timer.")
+        if not self._timers:
+            return {"changed": 0, "remaining": 0, "action": action}
+        matches = (
+            list(self._timers.values())
+            if call.args.get("all")
+            else self._match_timers(call.args.get("seconds"), call.args.get("label"))
+        )
+        now = time.time()
+        summaries = [self._timer_summary_dict(t, now) for t in matches]
+        if not matches:
+            return {"changed": 0, "notFound": True, "remaining": len(self._timers), "action": action}
+        if len(matches) > 1 and not call.args.get("all"):
+            return {
+                "changed": 0,
+                "ambiguous": True,
+                "matches": summaries,
+                "remaining": len(self._timers),
+                "action": action,
+            }
+        eligible = [
+            t
+            for t in matches
+            if action == "extend"
+            or (action == "pause" and t.paused_remaining is None)
+            or (action == "resume" and t.paused_remaining is not None)
+        ]
+        if not eligible:
+            return {
+                "changed": 0,
+                "wrongState": True,
+                "matches": summaries,
+                "remaining": len(self._timers),
+                "action": action,
+            }
+        add = int(call.args["add_seconds"]) if action == "extend" else 0
+        if action == "extend" and any(t.remaining(now) + add > MAX_TIMER_S for t in eligible):
+            return {"changed": 0, "tooLong": True, "remaining": len(self._timers), "action": action}
+        for timer in eligible:
+            if timer.task is not None:
+                timer.task.cancel()
+                timer.task = None
+            if action == "pause":
+                timer.paused_remaining = max(1.0, timer.ends_at - now)  # one that is about to ring keeps a second
+            elif action == "resume":
+                delay = timer.paused_remaining or 0.0
+                timer.paused_remaining = None
+                timer.ends_at = now + delay
+                timer.task = self._spawn(self._ring(timer.id, timer.seconds, timer.label, delay, requester))
+            elif timer.paused_remaining is not None:
+                timer.paused_remaining += add
+                timer.ends_at = now + timer.paused_remaining
+            else:
+                timer.ends_at += add
+                timer.task = self._spawn(
+                    self._ring(timer.id, timer.seconds, timer.label, timer.ends_at - now, requester)
+                )
+        self._save_timers()
+        return {
+            "changed": len(eligible),
+            "action": action,
+            "addedSeconds": add,
+            "timers": [self._timer_summary_dict(t, now) for t in eligible],
+            "remaining": len(self._timers),
+        }
+
     def _save_timers(self) -> None:
         if self._timers_path is None:
             return
         try:
             self._timers_path.parent.mkdir(parents=True, exist_ok=True)
             data = [
-                {"id": t.id, "label": t.label, "seconds": t.seconds, "ends_at": t.ends_at}
+                {
+                    "id": t.id,
+                    "label": t.label,
+                    "seconds": t.seconds,
+                    "ends_at": t.ends_at,
+                    **({"paused_remaining": t.paused_remaining} if t.paused_remaining is not None else {}),
+                }
                 for t in self._timers.values()
             ] + list(self._missed_timers)
             tmp = self._timers_path.with_suffix(".json.tmp")
@@ -870,19 +975,35 @@ class Hub:
             try:
                 raw_seconds = entry.get("seconds")
                 raw_ends_at = entry.get("ends_at")
-                if isinstance(raw_seconds, bool) or isinstance(raw_ends_at, bool):
+                raw_paused = entry.get("paused_remaining")
+                if isinstance(raw_seconds, bool) or isinstance(raw_ends_at, bool) or isinstance(raw_paused, bool):
                     raise TypeError("boolean is not a valid timer number")
                 seconds = int(raw_seconds)
                 ends_at = float(raw_ends_at)
+                paused = None if raw_paused is None else float(raw_paused)
             except (TypeError, ValueError) as e:
                 log.warning("skipping malformed timer entry #%d: %s", idx, e)
                 continue
-            if not math.isfinite(ends_at) or seconds <= 0 or ends_at <= 0:
+            if (
+                not math.isfinite(ends_at)
+                or seconds <= 0
+                or ends_at <= 0
+                or (paused is not None and (not math.isfinite(paused) or not 0 < paused <= MAX_TIMER_S))
+            ):
                 log.warning("skipping invalid timer entry #%d: seconds=%r ends_at=%r", idx, seconds, ends_at)
                 continue
             timer_id = str(entry.get("id") or f"c-{uuid.uuid4().hex[:10]}")
             subject = str(entry.get("label") or "")
             remaining = ends_at - now
+            if paused is not None:
+                self._timers[timer_id] = RunningTimer(
+                    id=timer_id,
+                    label=subject,
+                    seconds=seconds,
+                    ends_at=now + paused,
+                    paused_remaining=paused,
+                )
+                continue
             if remaining <= 0:
                 missed.append({"id": timer_id, "label": subject, "seconds": seconds, "ends_at": ends_at})
                 continue
@@ -991,6 +1112,8 @@ class Hub:
                         **({"label": subject} if subject else {}),
                         "endsAt": ends_at,
                     }
+                case "timer.pause" | "timer.resume" | "timer.extend":
+                    result = self._change_timer(call, requester)
                 case "timer.status":
                     now = time.time()
                     matched = self._match_timers(call.args.get("seconds"), call.args.get("label"))
@@ -1006,7 +1129,8 @@ class Hub:
                     elif call.args.get("all"):
                         cancelled = [self._timer_summary_dict(t, now) for t in self._timers.values()]
                         for t in self._timers.values():
-                            t.task.cancel()
+                            if t.task is not None:
+                                t.task.cancel()
                         self._timers.clear()
                         self._save_timers()
                         result = {"cancelled": len(cancelled), "remaining": 0, "cancelledTimers": cancelled}
@@ -1025,7 +1149,8 @@ class Hub:
                             }
                         else:
                             chosen = matches[0]
-                            chosen.task.cancel()
+                            if chosen.task is not None:
+                                chosen.task.cancel()
                             self._timers.pop(chosen.id, None)
                             self._save_timers()
                             result = {
@@ -1051,6 +1176,9 @@ class Hub:
         while self.turn_task and not self.turn_task.done() and waited < self.RING_WAIT_S:
             await asyncio.sleep(0.5)
             waited += 0.5
+        current = self._timers.get(timer_id)
+        if current is None or current.task is not asyncio.current_task():
+            return  # paused, extended, or cancelled while waiting to ring
         self._timers.pop(timer_id, None)
         self._save_timers()
         about = f" to {subject}" if subject else ""

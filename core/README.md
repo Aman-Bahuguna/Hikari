@@ -199,6 +199,7 @@ writes, and sends them to the app as `tool.request` with a safety tier:
 | `open_app` ("open VS Code", "Chrome kholo") | act | The app's confirm dialog asks; `open -a` runs only on `tool.confirm {approved: true}` |
 | `timer.set` ("set a 25-min timer", "remind me in 5 minutes to…") | read | Runs at once; when it rings she tells the user in a turn of her own |
 | `timer.cancel` ("cancel the timer") | read | Runs at once |
+| `timer.pause` / `timer.resume` / `timer.extend` ("pause the pasta timer", "add 5 minutes to the timer") | read | Runs at once; asks which one when several timers fit |
 
 Every call ends with `tool.result`. The panic hotkey's `tool.confirm {callId: "*"}` refuses everything still
 waiting. Her reply gets a note saying what is done and what is still waiting, so she never claims an app is open

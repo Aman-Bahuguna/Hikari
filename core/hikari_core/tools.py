@@ -5,8 +5,8 @@ model: a 4B local model calls tools unreliably, and a missed or invented call is
 Each call goes to the app as `tool.request` with a tier, and the reply gets a note so she talks about it truthfully:
 
 - `open_app` (tier **act**): the app shows a confirm dialog; the app is opened only on `tool.confirm {approved}`.
-- `timer.set` / `timer.cancel` (tier **read**: they only touch her own state, nothing on the Mac): run at once and
-  logged. When a timer rings she says so herself, in a turn of her own.
+- `timer.set` / `timer.cancel` / `timer.pause` / `timer.resume` / `timer.extend` (tier **read**: they only touch her own
+  state, nothing on the Mac): run at once and logged. When a timer rings she says so herself, in a turn of her own.
 
 Every call ends with `tool.result`, so the app's Activity log and "working" signal see the outcome. `tool.confirm
 {callId: "*"}` (the panic hotkey) refuses everything still waiting.
@@ -172,6 +172,48 @@ _CANCEL_TIMER = re.compile(
 )
 _CANCEL_ALL = re.compile(r"\b(?:all|both|every|sab|sabhi|saare|sare)\b|सारे|सभी", re.I)
 _MENTIONS_TIMER = re.compile(r"\b(?:timer|alarm)s?\b|टाइमर|अलार्म", re.I)
+# What may stand between the verb and "timer": one short phrase, never a second request or a condition.
+_SAME_PHRASE = (
+    r"(?:(?!\b(?:and|then|aur|set|start|create|make|when|while|until|till|after|before|once|if)\b| और )"
+    r"[^.,;:!?।]){0,40}"
+)
+_TIMER_NOUN = r"(?:\b(?:timer|alarm)s?\b|टाइमर|अलार्म)"
+_AGAIN = r"(?:\b(?:phir|fir)(?:\s+se)?|\b(?:dobara|wapas)|फिर(?:\s+से)?|दोबारा|वापस)"
+# The dotted letters arrive as one character or as two, and are often written without the dot.
+_PAUSE_HI = r"पॉ(?:\u095b|\u091c\u093c?)"
+_RESUME_HI = r"रि(?:\u095b|\u091c\u093c?)्यूम"
+_MORE_HI = r"ब(?:\u095d|\u0922\u093c?)ा|जो(?:\u095c|\u0921\u093c?)"
+_PAUSE_TIMER = re.compile(
+    rf"\b(?:pause|hold(?!\s+on\b))\b{_SAME_PHRASE}{_TIMER_NOUN}"
+    rf"|{_TIMER_NOUN}{_SAME_PHRASE}(?:\bpause\s+kar|\brok(?:o|\s+d[oe])?\b|\bruk(?:o|\s+ja(?:o|iye)?)\b)"
+    rf"|{_TIMER_NOUN}{_SAME_PHRASE}(?:रोको|रोक\s*(?:दो|दे|दीजिए)|(?:{_PAUSE_HI})\s*कर)"
+    rf"|(?:रोको|रोक\s*(?:दो|दे|दीजिए)|{_PAUSE_HI}){_SAME_PHRASE}{_TIMER_NOUN}",
+    re.I,
+)
+# "timer chalu karo" without "phir"/"dobara" asks for a new timer, so it isn't here.
+_RESUME_TIMER = re.compile(
+    rf"\b(?:resume|continue|unpause)\b{_SAME_PHRASE}{_TIMER_NOUN}"
+    rf"|{_TIMER_NOUN}{_SAME_PHRASE}\b(?:resume|continue|unpause)\s+kar"
+    rf"|{_TIMER_NOUN}{_SAME_PHRASE}{_AGAIN}\s+(?:chalu|shuru|चालू|शुरू)"
+    rf"|{_TIMER_NOUN}{_SAME_PHRASE}(?:{_RESUME_HI})"
+    rf"|(?:{_RESUME_HI}){_SAME_PHRASE}{_TIMER_NOUN}",
+    re.I,
+)
+# English "add" needs "to the … timer": "add a 10 minute timer" asks for a new one.
+_EXTEND_TIMER = re.compile(
+    rf"\badd\b(?:(?!{_TIMER_NOUN})[^.,;:!?।]){{0,60}}\b(?:to|on|onto)\b(?:(?!{_TIMER_NOUN}){_SAME_PHRASE}){_TIMER_NOUN}"
+    rf"|\b(?:extend|increase)\b{_SAME_PHRASE}{_TIMER_NOUN}"
+    rf"|{_TIMER_NOUN}(?:(?!{_TIMER_NOUN})[^.,;:!?।]){{0,40}}"
+    rf"(?:\b(?:add|extend|increase)\s+kar|\b(?:badha|jod)(?:o|\s+d[oe])?\b|{_MORE_HI}|ऐड)"
+    rf"|(?:\b(?:badha|jod)(?:o|\s+d[oe])\b|{_MORE_HI}){_SAME_PHRASE}{_TIMER_NOUN}",
+    re.I,
+)
+_NEW_TIMER = re.compile(
+    rf"\b(?:set|start|create|make|put|schedule|begin)\b{_SAME_PHRASE}{_TIMER_NOUN}"
+    r"|\bremind me\b|याद\s*दिला|\byaad\s+dila",
+    re.I,
+)
+_NEGATED = re.compile(r"\b(?:mat|nahi|nahin)\b|(?<!\S)(?:मत|नहीं)(?!\S)", re.I)
 _SET_TIMER_INTENT = re.compile(
     r"(?:"
     r"\b(?:set|start|create|add|put|make|schedule|begin)\s+(?:me\s+|up\s+|on\s+)?"
@@ -236,12 +278,17 @@ _LABEL_STOPWORDS = frozenset(
         "a", "an", "the", "my", "our", "this", "that", "one", "running", "active", "current", "remaining",
         "still", "on", "in", "for", "of", "to", "is", "are", "left", "all", "both", "every", "any", "cancel",
         "stop", "clear", "turn", "off", "check", "status", "timer", "timers", "alarm", "alarms", "please", "pls",
+        "pause", "hold", "resume", "continue", "unpause", "extend", "increase", "add", "by", "more", "extra", "another",
         "mera", "mere", "meri", "wala", "wale", "wali", "ka", "ki", "ke", "mein", "me", "koi", "abhi",
         "sab", "sabhi", "saare", "sare", "band", "karo", "kar", "do", "kya", "hai", "hain", "chal", "raha",
         "rahi", "rahe", "kitna", "kitni", "kitne", "time", "samay", "waqt", "der", "bacha", "bachi", "bache",
+        "rok", "roko", "ruk", "ruko", "phir", "fir", "se", "dobara", "wapas", "chalu", "shuru", "badha", "badhao",
+        "jod", "jodo", "aur", "ko", "de",
         "मेरा", "मेरे", "मेरी", "वाला", "वाले", "वाली", "का", "की", "के", "में", "कोई", "अभी", "सभी", "सारे",
         "बंद", "करो", "रद्द", "कैंसल", "क्या", "है", "हैं", "चल", "रहा", "रही", "रहे", "कितना", "कितनी", "कितने",
         "समय", "टाइम", "वक्त", "देर", "बचा", "बची", "बचे", "बाकी", "टाइमर", "अलार्म",
+        "रोक", "रोको", "पॉज़", "पॉज", "रिज़्यूम", "रिज्यूम", "फिर", "से", "दोबारा", "वापस", "चालू", "शुरू", "बढ़ा", "जोड़",
+        "और", "को", "कर", "दो",
     }
 )  # fmt: skip
 MAX_TIMER_S = 24 * 3600
@@ -1310,7 +1357,7 @@ def _extract_timer_target(text: str) -> dict:
     label_text = f"{text[: span[0]]} timer {text[span[1] :]}" if span is not None else text
     # Check "<label> timer" (e.g. "cancel my tea timer", "how long left on the pasta timer")
     if m := re.search(
-        r"(?:my|the|for|on|cancel|stop|clear|check|mera|mere|मेरा|मेरे)\s+"
+        r"(?:my|the|for|on|cancel|stop|clear|check|pause|hold|resume|continue|extend|add|to|mera|mere|मेरा|मेरे)\s+"
         r"([a-zA-Z\u0900-\u097f][\w\u0900-\u097f -]{0,30}?)\s+"
         r"(?:(?:wala|wale|ka|ki|ke|वाला|वाले|का|की|के)\s+)?(?:timer|alarm|टाइमर|अलार्म)s?\b",
         label_text,
@@ -1334,6 +1381,55 @@ def _extract_timer_target(text: str) -> dict:
             if non_dur:
                 args["label"] = cand
     return args
+
+
+def _timer_change(text: str) -> tuple[str, dict, tuple[int, int] | None] | None:
+    """(tool, args, where the added time stands) for a request to pause, resume or extend a timer.
+
+    An extend without `add_seconds` means they didn't say how much.
+    """
+    if _QUESTION_ABOUT_TIMER.search(text) or re.search(r"^\W*(?:did|has|have|should)\b", text, re.I):
+        return None
+    if hit := _PAUSE_TIMER.search(text):
+        tool = "timer.pause"
+    elif hit := _RESUME_TIMER.search(text):
+        tool = "timer.resume"
+    elif hit := _EXTEND_TIMER.search(text):
+        tool = "timer.extend"
+    else:
+        return None
+    new = _NEW_TIMER.search(text)
+    if new and new.start() < hit.start():  # "set a timer for 10 minutes to pause the oven timer"
+        return None
+    if tool != "timer.extend":
+        return tool, _extract_timer_target(text), None
+    tokens = _tokenize(text)
+    durations: list[tuple[int, int, int]] = []  # seconds, start, end
+    i = 0
+    while i < len(tokens):
+        found = _read_duration(tokens, i)
+        if found is None:
+            i += 1
+            continue
+        if not found[2]:
+            durations.append((found[0], tokens[i].start, tokens[found[1] - 1].end))
+        i = found[1]
+    noun = re.search(_TIMER_NOUN, text, re.I)
+    by = re.search(r"\bby\b", text, re.I)
+    after_noun = next((d for d in durations if d[1] >= noun.end()), None)
+    if by:
+        added = next((d for d in durations if d[1] >= by.end()), None)
+    elif re.search(rf"\b(?:extend|increase)\b{_SAME_PHRASE}{_TIMER_NOUN}", text, re.I):
+        # "extend my 10 minute timer" only names the timer, and "to 15 minutes" is a new length, not time to add.
+        added = None if re.search(rf"{_TIMER_NOUN}\s+to\b", text, re.I) else after_noun
+    elif re.search(r"\badd\b(?!\s+kar)", text, re.I) and hit.group().lower().startswith("add"):
+        added = next((d for d in durations if d[1] >= hit.start()), None)
+    else:
+        added = after_noun or next(iter(durations), None)
+    if added is None or added[0] <= 0:
+        return tool, {}, None
+    args = _extract_timer_target(text[: added[1]] + " " + text[added[2] :])
+    return tool, {**args, "add_seconds": added[0]}, added[1:]
 
 
 def countdown_reply(text: str) -> str | None:
@@ -1372,6 +1468,36 @@ def detect(text: str, apps: dict[str, str] | None = None, timers: int = 0) -> De
             if timers
             else "(They asked you to cancel a timer, but none is running. Tell them briefly.)"
         )
+    elif (change := _timer_change(text)) is not None:
+        tool, target, out.timer_span = change
+        if _NEGATED.search(text):
+            return Detected([], [])
+        if tool == "timer.extend" and "add_seconds" not in target:
+            # Not `asks_delay`: a bare "5 minutes" after that would start a second timer.
+            out.notes.append(
+                "(No timer was changed: they want more time on a timer but did not say how much. Ask them to say both, "
+                'like "add 5 minutes to the timer".)'
+            )
+        elif target.get("add_seconds", 0) > MAX_TIMER_S:
+            out.notes.append(
+                "(No timer was changed: they asked to add more than 24 hours, and timers go up to 24 hours. "
+                "Tell them briefly.)"
+            )
+        else:
+            named = {"seconds", "label"} & target.keys()
+            if not named and (_CANCEL_ALL.search(text) or re.search(r"\b(?:timers|alarms)\b", text, re.I)):
+                target["all"] = True
+            summary = {
+                "timer.pause": "Pause the running timer(s)",
+                "timer.resume": "Resume the paused timer(s)",
+                "timer.extend": f"Add {label(target.get('add_seconds', 0))} to the timer(s)",
+            }[tool]
+            out.calls.append(Call(tool, "read", summary, target))
+            out.notes.append(
+                "(They asked you to change a timer. Tell them briefly what happened.)"
+                if timers
+                else "(They asked you to change a timer, but none is running or paused. Tell them briefly.)"
+            )
     elif _is_timer_status_query(text):
         target = _extract_timer_target(text)
         out.calls.append(Call("timer.status", "read", "Check the running timer(s)", target))
