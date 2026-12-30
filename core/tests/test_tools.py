@@ -1057,6 +1057,90 @@ def test_set_timer_with_check_or_question_mark_still_sets_timer(phrase, expected
     assert found.calls[0].args["seconds"] == expected_seconds
 
 
+def test_timer_change_recognition():
+    cases = (
+        ("add 5 minutes to the timer", "timer.extend", {"add_seconds": 300}),
+        ("extend the pasta timer by 5 minutes", "timer.extend", {"label": "pasta", "add_seconds": 300}),
+        ("add 5 minutes to the 10 minute timer", "timer.extend", {"seconds": 600, "add_seconds": 300}),
+        ("extend my 10 minute timer by 5 minutes", "timer.extend", {"seconds": 600, "add_seconds": 300}),
+        ("timer mein 5 minute aur add karo", "timer.extend", {"add_seconds": 300}),
+        ("टाइमर में 5 मिनट और जोड़ दो", "timer.extend", {"add_seconds": 300}),
+        ("pause the timer", "timer.pause", {}),
+        ("pause the pasta timer", "timer.pause", {"label": "pasta"}),
+        ("timer pause karo", "timer.pause", {}),
+        ("टाइमर रोक दो", "timer.pause", {}),
+        ("resume the timer", "timer.resume", {}),
+        ("timer phir chalu karo", "timer.resume", {}),
+        ("टाइमर फिर चालू करो", "timer.resume", {}),
+        ("pause all timers", "timer.pause", {"all": True}),
+    )
+    for text, tool, args in cases:
+        assert calls(text, timers=1)[0] == [(tool, "read", args)], text
+    for text in ("pause the music", "add 5 minutes to my schedule", "don't pause the timer", "timer pause mat karo"):
+        assert calls(text, timers=1)[0] == [], text
+    found, notes = calls("add time to the timer", timers=1)
+    assert found == [] and "how much" in notes[0]
+
+
+def test_hub_timer_pause_resume_and_extend(monkeypatch, assert_valid):
+    app, llm = hub_app(monkeypatch, [])
+    frames: list[dict] = []
+    with TestClient(app) as client, client.websocket_connect("/ws") as ws:
+        ws.send_json(env("hello", {"role": "ui", "protocolVersion": PROTOCOL_VERSION}))
+        ws.receive_json()
+
+        def ask(message: str):
+            ws.send_json(env("text.in", {"text": message}))
+            start = len(frames)
+            until(ws, lambda f: f["type"] == "tts.end" and f["payload"].get("reason") == "complete", frames)
+            reqs = [f["payload"] for f in frames[start:] if f["type"] == "tool.request"]
+            ress = [f["payload"] for f in frames[start:] if f["type"] == "tool.result"]
+            said = " ".join(f["payload"]["text"] for f in frames[start:] if f["type"] == "tts.chunk")
+            return reqs, ress, said
+
+        ask("set a 5 minute timer")
+        ask("set a 10 minute timer")
+        reqs, ress, said = ask("pause the timer")
+        assert reqs[0]["tool"] == "timer.pause" and ress[0]["result"]["ambiguous"] is True
+        assert "Which one" in said
+        assert all(t.paused_remaining is None for t in app.state.hub._timers.values())
+        reqs, ress, said = ask("pause my 5 minute timer")
+        assert ress[0]["result"]["changed"] == 1 and "Paused" in said
+        paused = next(t for t in app.state.hub._timers.values() if t.seconds == 300)
+        assert paused.paused_remaining is not None and paused.task is None
+        reqs, ress, said = ask("add 2 minutes to my 5 minute timer")
+        assert reqs[0]["tool"] == "timer.extend" and ress[0]["result"]["changed"] == 1
+        assert 415 < paused.paused_remaining <= 420 and "Added 2 minutes" in said
+        reqs, ress, said = ask("resume my 5 minute timer")
+        assert ress[0]["result"]["changed"] == 1 and paused.paused_remaining is None
+        assert paused.task is not None
+        reqs, ress, said = ask("resume my 5 minute timer")
+        assert ress[0]["result"]["changed"] == 0 and ress[0]["result"]["wrongState"] is True
+        assert "not paused" in said
+        assert not llm.requests
+    assert_valid(frames)
+
+
+def test_paused_timer_survives_restart_without_ringing(tmp_path, assert_valid):
+    from hikari_core.server import create_app
+
+    db_path = tmp_path / "memory.sqlite3"
+    timers_file = tmp_path / "timers.json"
+    timers_file.write_text(
+        '[{"id": "paused-1", "label": "tea", "seconds": 300, "ends_at": 1000.0, "paused_remaining": 120.0}]',
+        encoding="utf-8",
+    )
+    app = create_app(
+        Config(engines="auto", memory=True, memory_db=str(db_path)),
+        engines=Engines(stt=MockSTT(), llm=Recorder(), tts=MockTTS()),
+        warmup=False,
+    )
+    with TestClient(app):
+        restored = app.state.hub._timers["paused-1"]
+        assert restored.paused_remaining == 120.0 and restored.task is None
+        assert not app.state.hub._missed_timers
+
+
 def test_restore_timers_skips_damaged_entries_and_invalid_utf8(tmp_path, caplog):
     import json
     import logging
