@@ -58,6 +58,7 @@ log = logging.getLogger("hikari.core")
 MAX_UTTERANCE_S = 60  # push-to-talk audio kept per utterance
 MIN_UTTERANCE_S = 0.1
 MEMORY_BATCH = 12  # max messages per extraction pass (keeps the prompt small for a local model)
+MEMORY_TRIES = 3  # failed passes before the oldest batch is dropped, so newer exchanges still get through
 OPEN_MIC_GAP_S = 0.5  # the app streams open-mic audio every 20 ms; a longer gap means it stopped (mute, mode switch)
 REST_AFTER_S = 2.0  # after her audio ends, the resting expression follows (the reply's last emotion holds till then)
 REST_EVERY_S = 4.5  # refresh before the app's 5 s emotion hold runs out
@@ -209,6 +210,7 @@ class Hub:
         self.lab = VoiceLab(cfg.voice_db, engines.tts, self.publish_lab)
         self.memory = MemoryStore(cfg.memory_db, cfg.embed_model) if cfg.memory else None
         self.memory_pending: dict[str, tuple[str, list[dict[str, str]]]] = {}
+        self._memory_failures: dict[str, int] = {}  # failed passes in a row of the oldest batch, per character
         self._memory_task: asyncio.Task | None = None
         self._detector_lock = asyncio.Lock()
 
@@ -440,12 +442,21 @@ class Hub:
                     raise
                 except Exception as e:  # noqa: BLE001 - memory is best-effort; the exchanges are tried again later
                     log.warning("memory extraction failed: %s", e)
-                    break
-                # No await since extract() returned, so no exchange arrived meanwhile (a new turn cancels this task).
+                    failures = self._memory_failures.get(char_id, 0) + 1
+                    if failures < MEMORY_TRIES:
+                        self._memory_failures[char_id] = failures
+                        break  # keep the batch for the next pause
+                    log.warning("memory extraction failed %d times, dropping %d messages", failures, len(batch))
+                    extracted = False
+                else:
+                    extracted = True
+                # No await since extract() ended, so no exchange arrived meanwhile (a new turn cancels this task).
+                self._memory_failures.pop(char_id, None)
                 del exchanges[: len(batch)]
                 if not exchanges:
                     del self.memory_pending[char_id]
-                self.memory.consolidate(char_id)
+                if extracted:
+                    self.memory.consolidate(char_id)
         self.prime_llm()
 
     async def on_hello(self, client: Client, p) -> None:

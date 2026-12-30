@@ -406,6 +406,53 @@ def test_idle_extraction_keeps_failed_batch_without_reextracting_done_ones(monke
     assert llm.primed == 1
 
 
+def test_idle_extraction_drops_a_batch_that_keeps_failing_so_newer_ones_get_through(monkeypatch, caplog):
+    import hikari_core.server as server
+
+    _, _, hub = make(memory_idle_s=0)
+    hub.memory_pending["hikari"] = ("Hikari", _pairs(10))
+    done: list[list[str]] = []
+
+    async def fake_extract(_llm, _store, _char_id, _name, batch):
+        if batch[0]["content"] == "user-0":
+            raise RuntimeError("rejected")
+        done.append([m["content"] for m in batch])
+        return []
+
+    monkeypatch.setattr(server, "extract", fake_extract)
+    for _ in range(server.MEMORY_TRIES - 1):
+        asyncio.run(hub.memory_when_idle())
+        assert hub.memory_pending["hikari"][1] == _pairs(10) and not done  # still kept, nothing skipped
+    with caplog.at_level("WARNING", logger="hikari.core"):
+        asyncio.run(hub.memory_when_idle())
+    assert "dropping 12 messages" in caplog.text
+    assert done == [[m["content"] for m in _pairs(10)[12:]]]
+    assert not hub.memory_pending
+
+
+def test_idle_extraction_counts_only_failures_in_a_row(monkeypatch):
+    import hikari_core.server as server
+
+    _, _, hub = make(memory_idle_s=0)
+    fail = True
+
+    async def fake_extract(_llm, _store, _char_id, _name, _batch):
+        if fail:
+            raise RuntimeError("boom")
+        return []
+
+    monkeypatch.setattr(server, "extract", fake_extract)
+    for _ in range(2):  # two failures, then a success, twice: never three in a row
+        hub.memory_pending["hikari"] = ("Hikari", _pairs(2))
+        fail = True
+        for _ in range(server.MEMORY_TRIES - 1):
+            asyncio.run(hub.memory_when_idle())
+        assert hub.memory_pending["hikari"][1] == _pairs(2)
+        fail = False
+        asyncio.run(hub.memory_when_idle())
+        assert not hub.memory_pending
+
+
 def test_idle_extraction_does_not_split_user_assistant_pair(monkeypatch):
     import hikari_core.server as server
 
