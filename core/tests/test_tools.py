@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import time
 
+import pytest
 from fastapi.testclient import TestClient
 
 from hikari_core.config import Config
@@ -64,6 +65,54 @@ def test_timers():
     assert found == [("timer.cancel", "read", {})] and "cancelled" in notes[0]
     assert "none is running" in calls("stop my timer")[1][0]
     assert label(1500) == "25-minute" and label(5400) == "1-hour 30-minute" and label(45) == "45-second"
+
+
+def test_task_first_reminders():
+    """Issue #178: 'remind me to <what> in <duration>' sets a labelled countdown timer."""
+    for text, expected_s, expected_label in (
+        ("remind me in 20 minutes to drink water", 1200, "drink water"),
+        ("remind me to drink water in 20 minutes", 1200, "drink water"),
+        ("remind me to call mom in 5 minutes", 300, "call mom"),
+        ("Can you remind me to drink water in 20 minutes?", 1200, "drink water"),
+        ("remind me to put the cake in the oven in 20 minutes", 1200, "put the cake in the oven"),
+        ("remind me to call mom, in 5 minutes", 300, "call mom"),
+        ("remind me to stretch in ten mins", 600, "stretch"),
+        ("remind me to stand up in 1.5 hours", 5400, "stand up"),
+        ("remind me to blink in 30sec", 30, "blink"),
+        ("remind me to drink water in an hour", 3600, "drink water"),
+        ("remind me to open Safari in 2 minutes", 120, "open Safari"),
+        ("remind me to check the timer in 5 minutes", 300, "check the timer"),
+        ("remind me to set a 10 minute timer in 5 minutes", 300, "set a 10 minute timer"),
+        ("remind me to set a 1 hour 30 minute timer in 5 minutes", 300, "set a 1 hour 30 minute timer"),
+        ("remind me to check the half an hour timer in 5 minutes", 300, "check the half an hour timer"),
+        ("remind me to watch Gone in 60 Seconds in 5 minutes", 300, "watch Gone in 60 Seconds"),
+        ("remind me to drink water in 1 hour and 30 minutes", 5400, "drink water"),
+        ("remind me to drink water in 1 hour 30 minutes", 5400, "drink water"),
+        ("remind me in 1 hour and 30 minutes to call mom", 5400, "call mom"),
+        ("remind me in 5 minutes to drink water in 20 minutes", 300, "drink water in 20 minutes"),
+    ):
+        found, _ = calls(text, timers=1)
+        assert found == [("timer.set", "read", {"seconds": expected_s, "label": expected_label})], text
+
+    # Wall-clock times, missing units, vague times, and sentence boundaries still ask for a countdown length.
+    for text in (
+        "remind me to call mom at 5",
+        "remind me to call mom at 5 pm",
+        "remind me to call mom tomorrow",
+        "remind me to drink water in the morning",
+        "remind me to drink water in a few minutes",
+        "remind me to drink water in 20",
+        "Remind me to rest. Meet me in 5 minutes",
+    ):
+        found, notes = calls(text)
+        assert found == [], text
+        assert "No reminder was created" in notes[0], text
+
+    # Over-limit countdown and negation behave like other timer requests.
+    found, notes = calls("remind me to drink water in 30 hours")
+    assert found == [] and "24 hours" in notes[0]
+    assert calls("don't remind me to drink water in 20 minutes")[0] == []
+    assert calls("remind me to drink water in 2 hoursly")[0] == []
 
 
 def test_find_app():
@@ -401,18 +450,22 @@ def test_timer_recognition_and_negation():
         ("timer.set", "read", {"seconds": 120, "label": "open Safari"})
     ]
     for text in (
-        "5 minute ka timer band karo",
-        "5 minute ka timer cancel karo",
         "timer band karo",
         "timer band kar do",
         "timer cancel karo",
         "timer stop karo",
         "टाइमर बंद करो",
         "टाइमर कैंसल करो",
-        "cancel my 5 minute timer",
     ):
         found, notes = calls(text, timers=1)
         assert found == [("timer.cancel", "read", {})] and "cancelled" in notes[0], text
+    for text in (
+        "5 minute ka timer band karo",
+        "5 minute ka timer cancel karo",
+        "cancel my 5 minute timer",
+    ):
+        found, notes = calls(text, timers=1)
+        assert found == [("timer.cancel", "read", {"seconds": 300})] and "cancelled" in notes[0], text
     for text in (
         "Don't cancel my timer",
         "don’t set a 5 minute timer",
@@ -425,6 +478,176 @@ def test_timer_recognition_and_negation():
         "timer stop ho gaya",
     ):
         assert not calls(text, timers=1)[0], text
+
+
+def test_timer_status_queries_never_start_a_timer():
+    for text, expected_args in (
+        ("how much time is left on my 10 minute timer", {"seconds": 600}),
+        ("how long until my 10 minute timer goes off?", {"seconds": 600}),
+        ("is my 10 minute timer still running?", {"seconds": 600}),
+        ("How much time is left on the timer?", {}),
+        ("how long is left on my tea timer?", {"label": "tea"}),
+        ("are any timers running?", {}),
+        ("10 minute wale timer mein kitna time bacha hai", {"seconds": 600}),
+        ("timer mein kitna time bacha hai?", {}),
+        ("mera 5 minute ka timer chal raha hai kya?", {"seconds": 300}),
+        ("टाइमर में कितना समय बचा है?", {}),
+        ("10 मिनट के टाइमर में कितना समय बचा है?", {"seconds": 600}),
+        ("क्या मेरा टाइमर अभी चल रहा है?", {}),
+    ):
+        found, _ = calls(text, timers=1)
+        assert found == [("timer.status", "read", expected_args)], f"{text!r} -> {found!r}"
+
+    # Regression edge cases from review
+    assert calls("cancel my half an hour timer", timers=1)[0] == [("timer.cancel", "read", {"seconds": 1800})]
+    assert calls("cancel both timers", timers=2)[0] == [("timer.cancel", "read", {"all": True})]
+    assert calls("cancel my 25 hour timer", timers=1)[0] == [("timer.cancel", "read", {"seconds": 90000})]
+    assert calls("cancel the timer for water the plants", timers=1)[0] == [
+        ("timer.cancel", "read", {"label": "water the plants"})
+    ]
+    assert calls("remind me in 5 minutes to check the timer", timers=1)[0] == [
+        ("timer.set", "read", {"seconds": 300, "label": "check the timer"})
+    ]
+
+
+def test_hub_timer_status_and_targeted_cancel(monkeypatch, assert_valid):
+    app, llm = hub_app(monkeypatch, [])
+    frames: list[dict] = []
+    with TestClient(app) as client, client.websocket_connect("/ws") as ws:
+        ws.send_json(env("hello", {"role": "ui", "protocolVersion": PROTOCOL_VERSION}))
+        ws.receive_json()
+
+        def ask(message: str):
+            ws.send_json(env("text.in", {"text": message}))
+            start = len(frames)
+            until(ws, lambda f: f["type"] == "tts.end" and f["payload"].get("reason") == "complete", frames)
+            reqs = [f["payload"] for f in frames[start:] if f["type"] == "tool.request"]
+            ress = [f["payload"] for f in frames[start:] if f["type"] == "tool.result"]
+            said = " ".join(f["payload"]["text"] for f in frames[start:] if f["type"] == "tts.chunk")
+            return reqs, ress, said
+
+        ask("set a 5 minute timer")
+        ask("set a 10 minute timer")
+        assert len(app.state.hub._timers) == 2
+
+        # Asking how much time is left never starts another timer and answers right to the minute
+        reqs, ress, said = ask("how much time is left on my 10 minute timer")
+        assert len(reqs) == 1 and reqs[0]["tool"] == "timer.status"
+        assert len(app.state.hub._timers) == 2
+        assert "10 minutes" in said
+
+        # Cancelling the 5-minute timer leaves the 10-minute timer running
+        reqs, ress, said = ask("cancel my 5 minute timer")
+        assert len(reqs) == 1 and reqs[0]["tool"] == "timer.cancel"
+        assert ress[0]["result"]["cancelled"] == 1
+        assert len(app.state.hub._timers) == 1
+        remaining = next(iter(app.state.hub._timers.values()))
+        assert remaining.seconds == 600
+
+        # Two matching timers -> asks which instead of cancelling either
+        ask("remind me in 10 minutes to check the oven")
+        assert len(app.state.hub._timers) == 2
+        reqs, ress, said = ask("cancel my 10 minute timer")
+        assert ress[0]["result"]["cancelled"] == 0 and ress[0]["result"]["ambiguous"] is True
+        assert len(app.state.hub._timers) == 2
+        assert "Which one" in said
+
+        # Cancelling by label removes only the labelled one
+        reqs, ress, said = ask("cancel the timer for oven")
+        assert ress[0]["result"]["cancelled"] == 1
+        assert len(app.state.hub._timers) == 1
+    assert not llm.requests
+    assert_valid(frames)
+
+
+def test_hub_timer_survives_restart_and_announces_missed_once(tmp_path, assert_valid):
+    from hikari_core.server import create_app
+
+    db_path = tmp_path / "memory.sqlite3"
+    timers_file = tmp_path / "timers.json"
+
+    def make_app():
+        return create_app(
+            Config(engines="auto", memory=True, memory_db=str(db_path)),
+            engines=Engines(stt=MockSTT(), llm=Recorder(), tts=MockTTS()),
+            warmup=False,
+        )
+
+    # First hub: set a 2-second timer and shut down before it rings
+    app1 = make_app()
+    frames1: list[dict] = []
+    with TestClient(app1) as client, client.websocket_connect("/ws") as ws:
+        ws.send_json(env("hello", {"role": "ui", "protocolVersion": PROTOCOL_VERSION}))
+        ws.receive_json()
+        ws.send_json(env("text.in", {"text": "set a 2 second timer"}))
+        until(ws, lambda f: f["type"] == "tts.end" and f["payload"].get("reason") == "complete", frames1)
+        assert timers_file.exists()
+
+    # Second hub: starts back up and the timer still rings on time
+    app2 = make_app()
+    frames2: list[dict] = []
+    with TestClient(app2) as client, client.websocket_connect("/ws") as ws:
+        ws.send_json(env("hello", {"role": "ui", "protocolVersion": PROTOCOL_VERSION}))
+        ws.receive_json()
+        until(ws, lambda f: f["type"] == "turn.start", frames2)
+        until(ws, lambda f: f["type"] == "tts.end", frames2)
+    said2 = " ".join(f["payload"]["text"] for f in frames2 if f["type"] == "tts.chunk")
+    assert "Time’s up!" in said2
+    assert not app2.state.hub._timers
+    assert_valid(frames2)
+
+    # Missed timer while core was down: announced once, then cleared from disk
+    timers_file.write_text('[{"id": "c-missed", "label": "tea", "seconds": 300, "ends_at": 1000.0}]', encoding="utf-8")
+    app3 = make_app()
+    frames3: list[dict] = []
+    with TestClient(app3) as client, client.websocket_connect("/ws") as ws:
+        ws.send_json(env("hello", {"role": "ui", "protocolVersion": PROTOCOL_VERSION}))
+        ws.receive_json()
+        until(ws, lambda f: f["type"] == "turn.start", frames3)
+        until(ws, lambda f: f["type"] == "tts.end", frames3)
+    said3 = " ".join(f["payload"]["text"] for f in frames3 if f["type"] == "tts.chunk")
+    assert "ended while I was restarting" in said3 and "tea" in said3
+    assert_valid(frames3)
+
+    # A subsequent restart must not announce the missed timer again
+    app4 = make_app()
+    with TestClient(app4):
+        assert not app4.state.hub._missed_timers
+        assert not app4.state.hub._timers
+
+
+def test_timers_never_write_to_disk_in_mock_replay_or_no_memory_modes(tmp_path):
+    from hikari_core.server import create_app
+
+    for name, cfg in (
+        ("mock", Config(engines="mock", memory=True, memory_db=str(tmp_path / "mock" / "memory.sqlite3"))),
+        ("nomem", Config(engines="auto", memory=False, memory_db=str(tmp_path / "nomem" / "memory.sqlite3"))),
+        (
+            "replay",
+            Config(
+                engines="auto",
+                memory=True,
+                memory_db=str(tmp_path / "replay" / "memory.sqlite3"),
+                replay_turn=tmp_path / "dummy.jsonl",
+            ),
+        ),
+    ):
+        app = (
+            create_app(cfg, engines=Engines(stt=MockSTT(), llm=Recorder(), tts=MockTTS()), warmup=False)
+            if name != "replay"
+            else None
+        )
+        if app is not None:
+            with TestClient(app) as client, client.websocket_connect("/ws") as ws:
+                ws.send_json(env("hello", {"role": "ui", "protocolVersion": PROTOCOL_VERSION}))
+                ws.receive_json()
+                ws.send_json(env("text.in", {"text": "set a 5 minute timer"}))
+                until(ws, lambda f: f["type"] == "tts.end", [])
+            assert not (tmp_path / name / "timers.json").exists(), name
+        else:
+            from hikari_core.server import _timers_path
+
+            assert _timers_path(cfg) is None
 
 
 def test_follow_up_creates_one_countdown_only_for_the_same_client(monkeypatch, assert_valid):
@@ -456,3 +679,421 @@ def test_follow_up_creates_one_countdown_only_for_the_same_client(monkeypatch, a
         assert not ask(a, "ten minutes")
         assert len(app.state.hub._timers) == 1
     assert_valid(frames)
+
+
+def test_compound_fractional_and_multilingual_timers():
+    """Issue #163: compound durations, multi-word numbers, fractions, and Hindi/Hinglish timer forms."""
+    cases = (
+        # Exact reproduction table from issue #163 (including both सेकंड and सेकेंड spellings)
+        ("1 minute 30 second timer", 90, None),
+        ("set a timer for 1 minute 30 seconds", 90, None),
+        ("set a timer for 5 minutes and 30 seconds", 330, None),
+        ("2 hours 15 minutes 10 seconds timer", 8110, None),
+        ("set a timer for an hour and a half", 5400, None),
+        ("twenty five minute timer", 1500, None),
+        ("set a timer for twenty five minutes", 1500, None),
+        ("1 मिनट 30 सेकंड का टाइमर लगा दो", 90, None),
+        ("1 मिनट 30 सेकेंड का टाइमर लगा दो", 90, None),
+        ("1 घंटा 30 मिनट का टाइमर लगा दो", 5400, None),
+        # Multi-unit punctuation, shorthand, and skipped middle units
+        ("set a timer for 2 hours, 15 minutes, and 10 seconds", 8110, None),
+        ("1-hour 30-minute timer", 5400, None),
+        ("twenty-five-minute timer", 1500, None),
+        ("1h 30m 10s timer", 5410, None),
+        ("1h30m10s timer", 5410, None),
+        ("set a timer for 1m 30s", 90, None),
+        ("1 hour and 30 seconds timer", 3630, None),
+        ("30 seconds and 1 minute timer", 90, None),
+        # Compositional English word numbers and fractional phrases
+        ("eleven minute timer", 660, None),
+        ("set a timer for forty five seconds", 45, None),
+        ("a hundred and twenty second timer", 120, None),
+        ("set a timer for one hundred twenty five seconds", 125, None),
+        ("a couple of minutes timer", 120, None),
+        ("start an hour and a half timer", 5400, None),
+        ("set a timer for one and a half hours", 5400, None),
+        ("set a timer for 1 1/2 hours", 5400, None),
+        ("set a timer for a quarter of an hour", 900, None),
+        ("three quarters of an hour timer", 2700, None),
+        ("1 hour and a half minute timer", 3630, None),
+        ("set a timer for 1 hour and half a minute", 3630, None),
+        ("set a timer for 2.3 minutes", 138, None),
+        # Disambiguation: ordinal "second", trailing purpose, earlier clause duration, 24h boundary
+        ("set a second timer for 5 minutes", 300, None),
+        ("set a 5 minute timer for pasta", 300, "pasta"),
+        ("I studied for 2 hours, now set a 10 minute timer", 600, None),
+        ("put a timer on for 1 minute 30 seconds", 90, None),
+        ("set a timer for 24 hours", 86400, None),
+        ("remind me in 1 hour and 30 minutes to call Mom", 5400, "call Mom"),
+        ("remind me after twenty five minutes to stretch", 1500, "stretch"),
+        # Hindi & Hinglish numbers, Devanagari decimals, fractional idioms, and prefix/suffix forms
+        ("५ मिनट ३० सेकंड का टाइमर लगा दो", 330, None),
+        ("१.५ घंटे का टाइमर लगा दो", 5400, None),
+        ("एक घंटा और तीस मिनट का टाइमर लगा दो", 5400, None),
+        ("डेढ़ घंटे का टाइमर लगा दो", 5400, None),
+        ("आधे घंटे का टाइमर लगा दो", 1800, None),
+        ("ढाई मिनट का टाइमर लगा दो", 150, None),
+        ("साढ़े तीन मिनट का टाइमर लगा दो", 210, None),
+        ("सवा दो घंटे का टाइमर", 8100, None),
+        ("पौने दो घंटे का टाइमर", 6300, None),
+        ("1 घंटा 30 मिनट के लिए टाइमर लगा दो", 5400, None),
+        ("टाइमर लगा दो 1 मिनट 30 सेकंड का", 90, None),
+        ("1 घंटा 30 मिनट बाद मुझे याद दिला देना", 5400, None),
+        ("1 ghanta aur 30 minute ka timer laga do", 5400, None),
+        ("dedh ghante ka timer lagao", 5400, None),
+        ("timer laga do 1 minute 30 second ka", 90, None),
+    )
+    tricky_apps = {**APPS, "hours": "Hours", "minutes": "Minutes"}
+    for text, expected_s, expected_what in cases:
+        d = detect(text, tricky_apps)
+        expected = {"seconds": expected_s, **({"label": expected_what} if expected_what else {})}
+        assert [(c.tool, c.tier, c.args) for c in d.calls] == [("timer.set", "read", expected)], text
+        assert not d.asks_delay, text
+
+    assert label(8110) == "2-hour 15-minute 10-second"
+    assert label(3630) == "1-hour 30-second"
+    assert calls("Open VS Code and start a 1 minute and 30 second timer")[0] == [
+        ("timer.set", "read", {"seconds": 90}),
+        ("open_app", "act", {"app": "Visual Studio Code"}),
+    ]
+    from hikari_core.tools import needs_app_lookup
+
+    assert not needs_app_lookup("start a 1 minute and 30 second timer")
+    assert not needs_app_lookup("start an hour and a half timer")
+
+
+def test_partial_or_unreadable_timer_durations_ask_instead_of_guessing():
+    """Never set part of a duration when another part is garbled, missing, or ambiguous."""
+    for text in (
+        "set a timer",
+        "टाइमर लगा दो",
+        "set a timer for twentyblarg minutes",
+        "set a timer for a few minutes",
+        "set a timer for some minutes and 30 seconds",
+        "set a timer for 1 minute and foo seconds",
+        "set a timer for 1 minute foo seconds",
+        "set a timer for 1 minute, foo seconds",
+        "set a timer for 1 and 30 seconds",
+        "set a timer for 1 minute 30",
+        "set a timer for 1 minute and",
+        "set a timer for minutes and 30 seconds",
+        "set a timer for 5 minutes and 10 minutes",
+        "foo minutes 30 seconds timer",
+        "foo hours, 30 minutes timer",
+        "minutes and 30 seconds timer",
+        "1 and 30 second timer",
+        "1 30 second timer",
+        "five thirty minute timer",
+        "twentyblarg five minute timer",
+        "set a twentyblarg five minute timer",
+        "1 मिनट और कुछ सेकंड का टाइमर लगा दो",
+        "कुछ मिनट 30 सेकंड का टाइमर लगा दो",
+        "कुछ मिनट का टाइमर लगा दो",
+        "set an alarm for 7:30 am",
+        "7 बजे का अलार्म लगा दो",
+        "remind me in foo minutes to check the oven",
+    ):
+        d = detect(text, APPS)
+        assert d.calls == [], text
+        assert d.asks_delay and d.notes, text
+
+    # Out-of-range compound and zero-second timers are rejected with range notes, not clarification prompts.
+    found, notes = calls("set a timer for 24 hours 1 second")
+    assert found == [] and "24 hours" in notes[0]
+    found, notes = calls("set a timer for 0 seconds")
+    assert found == [] and "between 1 second and 24 hours" in notes[0]
+
+    # Casual mentions and negated timers are neither timers nor clarification prompts.
+    for chat in (
+        "I bought a timer for my kitchen",
+        "the movie was 2 hours and 15 minutes",
+        "don't set a 1 minute 30 second timer",
+        "1 मिनट 30 सेकंड का टाइमर मत लगाओ",
+        "टाइमर नहीं लगाना",
+        "timer mat lagana",
+    ):
+        d = detect(chat, APPS)
+        assert d.calls == [] and d.notes == [] and not d.asks_delay, chat
+
+
+def test_hub_compound_confirmation_and_clarification_follow_up(monkeypatch, assert_valid):
+    app, llm = hub_app(monkeypatch, [])
+    frames: list[dict] = []
+    with TestClient(app) as client, client.websocket_connect("/ws") as ws:
+        ws.send_json(env("hello", {"role": "ui", "protocolVersion": PROTOCOL_VERSION}))
+        ws.receive_json()
+
+        def turn(message: str):
+            start = len(frames)
+            ws.send_json(env("text.in", {"text": message}))
+            until(ws, lambda f: f["type"] == "tts.end" and f["payload"].get("reason") == "complete", frames)
+            reqs = [f["payload"] for f in frames[start:] if f["type"] == "tool.request"]
+            said = " ".join(f["payload"]["text"] for f in frames[start:] if f["type"] == "tts.chunk")
+            return reqs, said
+
+        # Compound timer with "and" is confirmed locally without needing the LLM.
+        reqs, said = turn("set a timer for 5 minutes and 30 seconds")
+        assert len(reqs) == 1 and reqs[0]["args"] == {"seconds": 330}
+        assert "5 minutes 30 seconds" in said and not llm.requests
+
+        # Unreadable partial duration asks how long, and a compound follow-up sets a clean timer with no bogus label.
+        reqs, said = turn("set a timer for 1 minute and blarg seconds")
+        assert reqs == [] and "How long" in said
+        reqs, said = turn("1 minute 30 seconds")
+        assert len(reqs) == 1 and reqs[0]["args"] == {"seconds": 90}
+        assert "1 minute 30 seconds" in said
+
+        # Reminder with unreadable duration keeps its subject across a fractional follow-up.
+        reqs, said = turn("remind me in blarg minutes to check the oven")
+        assert reqs == [] and "How long" in said
+        reqs, _ = turn("an hour and a half")
+        assert len(reqs) == 1 and reqs[0]["args"] == {"seconds": 5400, "label": "check the oven"}
+    assert_valid(frames)
+
+
+def test_pr187_review_edge_cases():
+    from hikari_core.local_answers import answer
+
+    # Major 1: Hinglish leading "do" (2) is not an English question.
+    assert calls("do minute ka timer laga do")[0] == [("timer.set", "read", {"seconds": 120})]
+    assert calls("do ghante 30 minute ka timer laga do")[0] == [("timer.set", "read", {"seconds": 9000})]
+    assert calls("do you have a timer running?")[0] == [("timer.status", "read", {})]
+
+    # Minor 1: Cap applies after unit conversion (ms -> s).
+    assert calls("set a timer for 100000 milliseconds")[0] == [("timer.set", "read", {"seconds": 100})]
+    assert calls("set a timer for 120000 ms")[0] == [("timer.set", "read", {"seconds": 120})]
+
+    # Minor 2: Hindi fractional scale words preserve their multiplier.
+    assert calls("सवा सौ सेकंड का टाइमर लगा दो")[0] == [("timer.set", "read", {"seconds": 125})]
+    assert calls("पौने सौ सेकंड का टाइमर लगा दो")[0] == [("timer.set", "read", {"seconds": 75})]
+    assert calls("साढ़े दो सौ सेकंड का टाइमर लगा दो")[0] == [("timer.set", "read", {"seconds": 250})]
+    assert calls("डेढ़ सौ सेकंड का टाइमर लगा दो")[0] == [("timer.set", "read", {"seconds": 150})]
+    assert calls("ढाई सौ सेकंड का टाइमर लगा दो")[0] == [("timer.set", "read", {"seconds": 250})]
+
+    # Minor 3: Merged multi-note detection does not short-circuit as a standalone clarification.
+    mixed = detect("set a timer for foo minutes and tell me the weather", APPS)
+    assert mixed.asks_delay and mixed.multi_note
+    assert answer("set a timer for foo minutes and tell me the weather", "en", mixed) is None
+
+    # Minor 4: Shorthand unit following a word fraction or duration prevents silent truncation.
+    for shorthand_bad in (
+        "set a timer for 1 hour and a half s",
+        "set a timer for 1 hour 30m s",
+        "1 hour and a half s timer",
+        "1 hour and a half m timer",
+    ):
+        d_shorthand = detect(shorthand_bad, APPS)
+        assert d_shorthand.calls == [] and d_shorthand.asks_delay, shorthand_bad
+    assert calls("set a timer for 1 hour and 1/2 m")[0] == [("timer.set", "read", {"seconds": 3630})]
+
+    # Minor 5: Unknown non-whitespace characters inside a duration are not silently discarded.
+    d_sym = detect("set a timer for 1 minute ~30 seconds", APPS)
+    assert d_sym.calls == [] and d_sym.asks_delay
+    d_eq = detect("set a timer for 1 minute = 30 seconds", APPS)
+    assert d_eq.calls == [] and d_eq.asks_delay
+
+    # Minor 6: Huge fractions do not raise OverflowError or ValueError out of detect().
+    huge = "9" * 400
+    d_huge = detect(f"set a timer for {huge}/2 minutes", APPS)
+    assert d_huge.calls == [] and d_huge.asks_delay
+
+    # Minor 7: Unreadable reminder tail still preserves the `to <subject>` label.
+    d_rem = detect("remind me in 1 minute and foo seconds to check the oven", APPS)
+    assert d_rem.calls == [] and d_rem.asks_delay and d_rem.delay_subject == "check the oven"
+
+    # Minor 8: Independent app command after an unreadable timer tail is kept outside the timer span.
+    d_app = detect("set a timer for 1 minute and foo seconds and open Safari", APPS)
+    assert d_app.asks_delay
+    assert [(c.tool, c.args) for c in d_app.calls] == [("open_app", {"app": "Safari"})]
+
+    # Minor 9: Timer phrase inside a reminder subject does not override the reminder.
+    assert calls("remind me in 5 minutes to set a 10 minute timer")[0] == [
+        ("timer.set", "read", {"seconds": 300, "label": "set a 10 minute timer"})
+    ]
+
+    # Additional comment 3: Extra timer phrases in one message are kept in order and explicitly reported.
+    multi1 = detect("set a 5 minute timer and a 10 minute timer", APPS)
+    assert [(c.tool, c.args) for c in multi1.calls] == [("timer.set", {"seconds": 300})]
+    assert multi1.multi_note and "another timer" in multi1.notes[0]
+    multi2 = detect("set a timer for 1 minute and a half, set a 10 minute timer", APPS)
+    assert [(c.tool, c.args) for c in multi2.calls] == [("timer.set", {"seconds": 90})]
+    assert multi2.multi_note and "another timer" in multi2.notes[0]
+    assert answer("set a timer for 1 minute and a half, set a 10 minute timer", "en", multi2, {"seconds": 90}) is None
+
+    # Round-2 review fixes:
+    # - Comma-separated multi-note reminder defers instead of returning reminder prompt.
+    rem_weather = detect("remind me in foo minutes, tell me the weather", APPS)
+    assert rem_weather.asks_delay and rem_weather.multi_note
+    assert answer("remind me in foo minutes, tell me the weather", "en", rem_weather) is None
+
+    # - Clean reminder stays within its clause and does not swallow later `to <action>`.
+    rem_clause = detect("remind me in 5 minutes, I need to open Safari", APPS)
+    assert [(c.tool, c.args) for c in rem_clause.calls] == [
+        ("timer.set", {"seconds": 300}),
+        ("open_app", {"app": "Safari"}),
+    ]
+
+    # - Malformed reminder stops at independent action boundaries so Safari is preserved.
+    rem_bad_action = detect("remind me in 1 minute and foo seconds, open Safari", APPS)
+    assert rem_bad_action.asks_delay and rem_bad_action.delay_subject == ""
+    assert [(c.tool, c.args) for c in rem_bad_action.calls] == [("open_app", {"app": "Safari"})]
+
+    # - Unreadable reminder claims `to <subject>` before suffix timers run.
+    rem_nested = detect("remind me in foo minutes to set a 10 minute timer", APPS)
+    assert rem_nested.calls == [] and rem_nested.asks_delay
+    assert rem_nested.delay_subject == "set a 10 minute timer"
+
+    # JayDev-27 review: ordinary words before the duration still set the timer.
+    for text, expected_s in (
+        ("set the 5-minute timer", 300),
+        ("start the 10 minute timer", 600),
+        ("set my 10 minute timer", 600),
+        ("set a quick 5 minute timer", 300),
+        ("start a pomodoro 25 minute timer", 1500),
+    ):
+        assert calls(text)[0] == [("timer.set", "read", {"seconds": expected_s})], text
+
+    # JayDev-27 review: unreadable `timer for` duration still offers to open an independent app command.
+    d_unreadable_open = detect("set a timer for foo minutes and open Safari", APPS)
+    assert d_unreadable_open.asks_delay
+    assert [(c.tool, c.args) for c in d_unreadable_open.calls] == [("open_app", {"app": "Safari"})]
+
+    # Round-3 review fixes:
+    # 1. Reminder subject containing another request defers local standalone confirmation.
+    rem_joke = detect("remind me in 5 minutes to call mom and tell me a joke", APPS)
+    assert answer("remind me in 5 minutes to call mom and tell me a joke", "en", rem_joke, {"seconds": 300}) is None
+
+    # 2. Connector tail recognizes Hindi/Hinglish fractions like aadha / आधा.
+    for frac_tail in ("set a timer for 1 ghanta aur aadha", "1 घंटा और आधा का टाइमर लगा दो"):
+        d_frac = detect(frac_tail, APPS)
+        assert d_frac.calls == [] and d_frac.asks_delay, frac_tail
+
+    # 3. Unreadable duration parts anywhere after a timer verb are rejected while modifiers stay valid.
+    for bad_mid in ("set a 1 minute foo 30 second timer", "set a twentyblarg 5 minute timer"):
+        d_mid = detect(bad_mid, APPS)
+        assert d_mid.calls == [] and d_mid.asks_delay, bad_mid
+
+    # 4. Reminder span stops at the subject clause boundary so later sentences still run.
+    rem_after = detect("remind me in 5 minutes to stretch. Open Safari", APPS)
+    assert [(c.tool, c.args) for c in rem_after.calls] == [
+        ("timer.set", {"seconds": 300, "label": "stretch"}),
+        ("open_app", {"app": "Safari"}),
+    ]
+
+    # 5. Unreadable timer-prefix paths preserve an explicit subject from the same clause.
+    d_pref_subj = detect("set a timer for 1 minute and foo seconds to boil eggs", APPS)
+    assert d_pref_subj.calls == [] and d_pref_subj.asks_delay and d_pref_subj.delay_subject == "boil eggs"
+    d_pref_subj2 = detect("set a timer for foo minutes to boil eggs", APPS)
+    assert d_pref_subj2.calls == [] and d_pref_subj2.asks_delay and d_pref_subj2.delay_subject == "boil eggs"
+
+    # 6. Following bare timer prefix (`timer for`, `remind me in`) is treated as a separate ignored timer.
+    for two_timers, first_s in (
+        ("set a timer for 5 minutes, timer for 10 minutes", 300),
+        ("set a timer for 1 minute and a half, timer for 10 minutes", 90),
+    ):
+        d_two = detect(two_timers, APPS)
+        assert [(c.tool, c.args) for c in d_two.calls] == [("timer.set", {"seconds": first_s})], two_timers
+        assert d_two.multi_note and "another timer" in d_two.notes[0], two_timers
+
+    # Round-3 remaining minor fixes (#1, #7, #8):
+    # #1: Question filter applies only to the clause containing the timer trigger.
+    assert calls("How are you? Set a 5 minute timer")[0] == [("timer.set", "read", {"seconds": 300})]
+
+    # #7: Reminder without duration arms follow-up (`asks_delay=True`) even when going to the LLM.
+    rem_llm = detect("remind me to eat, and tell me a joke", APPS)
+    assert rem_llm.calls == [] and rem_llm.asks_delay
+    assert answer("remind me to eat, and tell me a joke", "en", rem_llm) is None
+
+    # #8: Oversized pasted messages are bounded on the event loop.
+    huge_msg = "hello " * 2000 + "set a 5 minute timer"
+    assert detect(huge_msg, APPS).calls == []
+
+    # JayDev-27 #1/#2/#3 follow-up: ordinary leading words, timer labels, and task-first compound reminders.
+    for text, expected_s in (
+        ("bhai 5 minute ka timer laga do", 300),
+        ("tum 5 minute ka timer laga do", 300),
+        ("ab 5 minute ka timer laga do", 300),
+        ("kya tum 5 minute ka timer laga sakti ho?", 300),
+        ("I'd like a 5 minute timer", 300),
+        ("let's do a 25 minute timer", 1500),
+        ("turn on a 5 minute timer", 300),
+        ("another 5 minute timer", 300),
+        ("quick 5 minute timer", 300),
+    ):
+        assert calls(text)[0] == [("timer.set", "read", {"seconds": expected_s})], text
+    assert calls("set a 10 minute timer for tea")[0] == [("timer.set", "read", {"seconds": 600, "label": "tea"})]
+    assert calls("remind me to stretch in 1 minute 30 seconds")[0] == [
+        ("timer.set", "read", {"seconds": 90, "label": "stretch"})
+    ]
+
+
+@pytest.mark.parametrize(
+    "phrase",
+    [
+        "how many minutes are left on my 10 minute timer",
+        "how much time does my 10 minute timer have left",
+        "when will my 10 minute timer go off",
+        "10 minute ka timer kab khatam hoga",
+        "10 मिनट के टाइमर में कितना समय है",
+    ],
+)
+def test_timer_questions_never_start_a_new_timer(phrase):
+    found = detect(phrase, apps={})
+    assert [c.tool for c in found.calls] == ["timer.status"]
+    assert found.calls[0].args.get("seconds") == 600
+
+
+@pytest.mark.parametrize(
+    ("phrase", "expected_seconds"),
+    [
+        ("Set a timer for 10 minutes to check my alarm", 600),
+        ("10 minute timer to check my alarm", 600),
+        ("Can you set a 5 minute timer?", 300),
+    ],
+)
+def test_set_timer_with_check_or_question_mark_still_sets_timer(phrase, expected_seconds):
+    found = detect(phrase, apps={})
+    assert [c.tool for c in found.calls] == ["timer.set"]
+    assert found.calls[0].args["seconds"] == expected_seconds
+
+
+def test_restore_timers_skips_damaged_entries_and_invalid_utf8(tmp_path, caplog):
+    import json
+    import logging
+    import time
+
+    from hikari_core.server import create_app
+
+    db_path = tmp_path / "memory.sqlite3"
+    timers_file = tmp_path / "timers.json"
+
+    def make_app():
+        cfg = Config(engines="auto", memory=True, memory_db=str(db_path))
+        return create_app(cfg, engines=Engines(stt=MockSTT(), llm=Recorder(), tts=MockTTS()), warmup=False)
+
+    # 1. Non-UTF-8 bytes must not prevent the core from starting
+    timers_file.write_bytes(b"\xff\xfe\x00not-utf8")
+    with caplog.at_level(logging.WARNING, logger="hikari.server"):
+        with TestClient(make_app()) as client:
+            assert not client.app.state.hub._timers
+    assert any("failed to load saved timers" in r.message for r in caplog.records)
+
+    # 2. Bad entries (non-numeric, null, bool, non-dict, NaN) are skipped and logged while valid ones restore
+    caplog.clear()
+    future_end = time.time() + 600
+    payload = [
+        "not-a-dict",
+        {"id": "bad-str", "label": "bad", "seconds": "ten", "ends_at": future_end},
+        {"id": "bad-ends", "label": "bad", "seconds": 60, "ends_at": "never"},
+        {"id": "bad-none", "label": "bad", "seconds": None, "ends_at": future_end},
+        {"id": "bad-bool", "label": "bad", "seconds": True, "ends_at": future_end},
+        {"id": "bad-nan", "label": "bad", "seconds": 60, "ends_at": float("nan")},
+        {"id": "good-1", "label": "pasta", "seconds": 600, "ends_at": future_end},
+    ]
+    timers_file.write_text(json.dumps(payload), encoding="utf-8")
+    with caplog.at_level(logging.WARNING, logger="hikari.server"):
+        with TestClient(make_app()) as client:
+            restored = client.app.state.hub._timers
+            assert list(restored.keys()) == ["good-1"]
+            assert restored["good-1"].label == "pasta"
+    assert any("skipping" in r.message for r in caplog.records)

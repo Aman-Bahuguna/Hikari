@@ -128,6 +128,37 @@ def test_apply_ops_skips_duplicates_and_refines(store):
     assert similarity("The user loves masala chai.", "The user loves masala chai") > 0.8
 
 
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("The user has an exam on 12 December 2026", "The user has an exam on 14 December 2026"),
+        ("The user's flight to Delhi is on 5 January 2027", "The user's flight to Mumbai is on 5 January 2027"),
+        (
+            "The user has a dentist appointment on 3 January 2027 at 10:00",
+            "The user has a dentist appointment on 3 January 2027 at 11:00",
+        ),
+        ("The user works at Infosys in Pune as a designer", "The user works at Wipro in Pune as a designer"),
+    ],
+)
+def test_apply_ops_replaces_a_fact_whose_detail_changed(store, old, new):
+    from hikari_core.memory.extract import Op
+
+    store.add("mao", "fact", old)
+    apply_ops(store, "mao", [Op("add", new)])
+    items, total = store.query(namespace="mao")
+    assert total == 1 and items[0].text == new
+
+
+def test_apply_ops_keeps_true_repeats_and_different_likes(store):
+    from hikari_core.memory.extract import Op
+
+    store.add("mao", "fact", "The user moved from Delhi, lives in Pune")
+    store.add("mao", "fact", "The user likes Naruto")
+    assert apply_ops(store, "mao", [Op("add", "The user lives in Pune")]) == []
+    apply_ops(store, "mao", [Op("add", "The user likes Bleach")])
+    assert store.query(namespace="mao")[1] == 3  # two likes can both be true
+
+
 def test_extract_end_to_end_with_a_scripted_llm(store):
     old = store.add("mao", "fact", "The user lives in Delhi.")
 
@@ -406,3 +437,48 @@ def test_real_sqlite_vec_with_stub_encoder(tmp_path, monkeypatch):
     store.delete([a.id])
     assert store._db.execute("SELECT count(*) FROM memory_vectors").fetchone()[0] == 2
     store.close()
+
+
+@pytest.mark.parametrize(
+    ("lang", "fact", "query"),
+    [
+        ("en", "Priya is the user's younger sibling.", "my sister"),
+        ("hi", "प्रिया घर की सबसे छोटी बेटी है।", "मेरी बहन"),
+        ("hinglish", "Aarav roz subah gym jaata hai.", "workout routine kaisi"),
+    ],
+)
+def test_paraphrase_recall_multilingual(tmp_path, lang, fact, query):
+    pytest.importorskip("sqlite_vec")
+    import os
+
+    model = os.environ.get("HIKARI_EMBED_MODEL", "embeddinggemma")
+    sem = MemoryStore(tmp_path / f"{lang}.db", model)
+    try:
+        if not sem.embed:
+            pytest.skip("SQLite extension loading unavailable")
+        try:
+            # Warm with the longer non-query timeout before checking the query deadline.
+            probe = sem.embed.encode(["ping"], query=False)
+            if probe:
+                probe = sem.embed.encode(["ping"], query=True)
+        except Exception:
+            probe = []
+        if not probe:
+            pytest.skip(f"Local Ollama embedding model {model!r} not available")
+
+        distractor = "The user bought a blue bicycle on Tuesday."
+        fts = MemoryStore(":memory:")
+        try:
+            fts.add(lang, "fact", fact)
+            fts.add(lang, "fact", distractor)
+            assert not fts.recall(query, lang, 3), "Expected FTS-only recall to miss paraphrase"
+        finally:
+            fts.close()
+
+        target = sem.add(lang, "fact", fact)
+        sem.add(lang, "fact", distractor)
+        assert sem.index_pending() == 2
+        hits = sem.recall(query, lang, 3)
+        assert hits and hits[0].id == target.id
+    finally:
+        sem.close()
