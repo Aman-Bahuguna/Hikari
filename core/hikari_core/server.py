@@ -139,7 +139,8 @@ class RunningTimer:
     label: str
     seconds: int
     ends_at: float  # wall-clock epoch seconds (time.time()) so timers survive a core restart
-    task: asyncio.Task
+    task: asyncio.Task | None = None
+    paused_remaining: float | None = None  # set only while paused; no task is scheduled then
 
 
 def _timers_path(cfg: Config) -> Path | None:
@@ -410,7 +411,7 @@ class Hub:
             return
         if self._memory_task and not self._memory_task.done():
             self._memory_task.cancel()
-        self._memory_task = asyncio.create_task(self.memory_when_idle())
+        self._memory_task = self._spawn(self.memory_when_idle())
 
     async def memory_when_idle(self) -> None:
         """After `memory_idle_s` without a turn, extract memories from the pending exchanges, then prime the LLM again.
@@ -716,7 +717,7 @@ class Hub:
                 coro = turn.run_text(text) if text is not None else turn.run_audio(samples, rate, reason)
             turn.own = own  # her own turns' instruction notes stay out of long-term memory (_remember)
             self.turn, self.turn_requester, self.turn_char_id = turn, requester, char.id
-            self.turn_task = asyncio.create_task(coro)
+            self.turn_task = self._spawn(coro)
             self.turn_task.add_done_callback(lambda t, tr=turn, cid=char.id: self._finished(tr, cid, t))
 
     # ---------- agent tools ----------
@@ -725,7 +726,7 @@ class Hub:
     RING_WAIT_S = 60.0  # a timer that rings mid-reply waits for her to finish, up to this long
 
     def _spawn(self, coro) -> asyncio.Task:
-        task = asyncio.create_task(coro)
+        task = self._spawn(coro)
         self._tool_tasks.add(task)
         task.add_done_callback(self._tool_tasks.discard)
         return task
@@ -795,7 +796,8 @@ class Hub:
             "label": timer.label,
             "seconds": timer.seconds,
             "endsAt": timer.ends_at,
-            "remainingSeconds": max(0, int(round(timer.ends_at - now))),
+            "remainingSeconds": max(0, int(round(timer.paused_remaining if timer.paused_remaining is not None else timer.ends_at - now))),
+            "paused": timer.paused_remaining is not None,
         }
 
     def _match_timers(self, seconds: int | None, target_label: str | None) -> list[RunningTimer]:
@@ -817,9 +819,10 @@ class Hub:
             f"{label(t['seconds'])} timer"
             + (f" ({t['label']})" if t.get("label") else "")
             + f": {format_remaining(t['remainingSeconds'])} left"
+            + (" (paused)" if t.get("paused") else "")
             for t in timers
         )
-        return f"(Running timers: {desc}. Answer from these exact remaining times.)"
+        return f"(Timers: {desc}. Answer from these exact remaining times.)"
 
     def _timer_cancel_note(self, result: dict) -> str:
         if result.get("ambiguous"):
@@ -834,13 +837,111 @@ class Hub:
             return "(You cancelled the requested timer(s). Say so in a few words.)"
         return "(They asked you to cancel a timer, but none is running. Tell them briefly.)"
 
+    def _timer_change_note(self, result: dict) -> str:
+        action = result.get("action", "change")
+        if result.get("ambiguous"):
+            opts = ", ".join(
+                f"{label(t['seconds'])} timer" + (f" ({t['label']})" if t.get("label") else "")
+                + (" (paused)" if t.get("paused") else "")
+                for t in result.get("matches") or []
+            )
+            return f"(More than one timer matched: {opts}. Nothing was changed; ask which one they mean.)"
+        if result.get("notFound"):
+            return "(No timer matched what they asked to change. Nothing was changed; tell them briefly.)"
+        if result.get("wrongState"):
+            state = "already paused" if action == "pause" else "not paused"
+            return f"(The matching timer is {state}. Nothing was changed; tell them briefly.)"
+        if result.get("tooLong"):
+            return "(Adding that much would take the timer past 24 hours. Nothing was changed; tell them briefly.)"
+        if result.get("changed"):
+            left = ", ".join(format_remaining(t["remainingSeconds"]) for t in result.get("timers") or [])
+            return f"(You {action}d the requested timer(s); {left} left. Say so in a few words.)"
+        return "(They asked you to change a timer, but none is running or paused. Tell them briefly.)"
+
+    def _change_timer(self, call: Call, requester: Client | None) -> dict:
+        action = call.tool.removeprefix("timer.")
+        if not self._timers:
+            return {"changed": 0, "remaining": 0, "action": action}
+        matches = (
+            list(self._timers.values())
+            if call.args.get("all")
+            else self._match_timers(call.args.get("seconds"), call.args.get("label"))
+        )
+        now = time.time()
+        summaries = [self._timer_summary_dict(t, now) for t in matches]
+        if not matches:
+            return {"changed": 0, "notFound": True, "remaining": len(self._timers), "action": action}
+        if len(matches) > 1 and not call.args.get("all"):
+            return {
+                "changed": 0,
+                "ambiguous": True,
+                "matches": summaries,
+                "remaining": len(self._timers),
+                "action": action,
+            }
+        eligible = [
+            t
+            for t in matches
+            if action == "extend"
+            or (action == "pause" and t.paused_remaining is None)
+            or (action == "resume" and t.paused_remaining is not None)
+        ]
+        if not eligible:
+            return {
+                "changed": 0,
+                "wrongState": True,
+                "matches": summaries,
+                "remaining": len(self._timers),
+                "action": action,
+            }
+        add = int(call.args.get("add_seconds") or 0) if action == "extend" else 0
+        def remaining_of(t: RunningTimer) -> float:
+            return t.paused_remaining if t.paused_remaining is not None else t.ends_at - now
+        if action == "extend" and (add <= 0 or any(remaining_of(t) + add > 24 * 3600 for t in eligible)):
+            return {"changed": 0, "tooLong": True, "remaining": len(self._timers), "action": action}
+        for timer in eligible:
+            if timer.task is not None:
+                timer.task.cancel()
+                timer.task = None
+            if action == "pause":
+                timer.paused_remaining = max(0.0, timer.ends_at - now)
+            elif action == "resume":
+                delay = timer.paused_remaining or 0.0
+                timer.paused_remaining = None
+                timer.ends_at = now + delay
+                timer.task = self._spawn(
+                    self._ring(timer.id, timer.seconds, timer.label, delay, requester)
+                )
+            elif timer.paused_remaining is not None:
+                timer.paused_remaining += add
+                timer.ends_at = now + timer.paused_remaining
+            else:
+                timer.ends_at += add
+                timer.task = self._spawn(
+                    self._ring(timer.id, timer.seconds, timer.label, timer.ends_at - now, requester)
+                )
+        self._save_timers()
+        return {
+            "changed": len(eligible),
+            "action": action,
+            "addedSeconds": add,
+            "timers": [self._timer_summary_dict(t, now) for t in eligible],
+            "remaining": len(self._timers),
+        }
+
     def _save_timers(self) -> None:
         if self._timers_path is None:
             return
         try:
             self._timers_path.parent.mkdir(parents=True, exist_ok=True)
             data = [
-                {"id": t.id, "label": t.label, "seconds": t.seconds, "ends_at": t.ends_at}
+                {
+                    "id": t.id,
+                    "label": t.label,
+                    "seconds": t.seconds,
+                    "ends_at": t.ends_at,
+                    **({"paused_remaining": t.paused_remaining} if t.paused_remaining is not None else {}),
+                }
                 for t in self._timers.values()
             ] + list(self._missed_timers)
             tmp = self._timers_path.with_suffix(".json.tmp")
@@ -870,19 +971,35 @@ class Hub:
             try:
                 raw_seconds = entry.get("seconds")
                 raw_ends_at = entry.get("ends_at")
-                if isinstance(raw_seconds, bool) or isinstance(raw_ends_at, bool):
+                raw_paused = entry.get("paused_remaining")
+                if isinstance(raw_seconds, bool) or isinstance(raw_ends_at, bool) or isinstance(raw_paused, bool):
                     raise TypeError("boolean is not a valid timer number")
                 seconds = int(raw_seconds)
                 ends_at = float(raw_ends_at)
+                paused = None if raw_paused is None else float(raw_paused)
             except (TypeError, ValueError) as e:
                 log.warning("skipping malformed timer entry #%d: %s", idx, e)
                 continue
-            if not math.isfinite(ends_at) or seconds <= 0 or ends_at <= 0:
+            if (
+                not math.isfinite(ends_at)
+                or seconds <= 0
+                or ends_at <= 0
+                or (paused is not None and (not math.isfinite(paused) or not 0 < paused <= 24 * 3600))
+            ):
                 log.warning("skipping invalid timer entry #%d: seconds=%r ends_at=%r", idx, seconds, ends_at)
                 continue
             timer_id = str(entry.get("id") or f"c-{uuid.uuid4().hex[:10]}")
             subject = str(entry.get("label") or "")
             remaining = ends_at - now
+            if paused is not None:
+                self._timers[timer_id] = RunningTimer(
+                    id=timer_id,
+                    label=subject,
+                    seconds=seconds,
+                    ends_at=now + paused,
+                    paused_remaining=paused,
+                )
+                continue
             if remaining <= 0:
                 missed.append({"id": timer_id, "label": subject, "seconds": seconds, "ends_at": ends_at})
                 continue
@@ -991,7 +1108,9 @@ class Hub:
                         **({"label": subject} if subject else {}),
                         "endsAt": ends_at,
                     }
-                case "timer.status":
+                case "timer.pause" | "timer.resume" | "timer.extend":
+                result = self._change_timer(call, requester)
+            case "timer.status":
                     now = time.time()
                     matched = self._match_timers(call.args.get("seconds"), call.args.get("label"))
                     result = {
@@ -1006,7 +1125,8 @@ class Hub:
                     elif call.args.get("all"):
                         cancelled = [self._timer_summary_dict(t, now) for t in self._timers.values()]
                         for t in self._timers.values():
-                            t.task.cancel()
+                            if t.task is not None:
+                                   t.task.cancel()
                         self._timers.clear()
                         self._save_timers()
                         result = {"cancelled": len(cancelled), "remaining": 0, "cancelledTimers": cancelled}
@@ -1025,7 +1145,8 @@ class Hub:
                             }
                         else:
                             chosen = matches[0]
-                            chosen.task.cancel()
+                            if chosen.task is not None:
+                                chosen.task.cancel()
                             self._timers.pop(chosen.id, None)
                             self._save_timers()
                             result = {
@@ -1051,6 +1172,9 @@ class Hub:
         while self.turn_task and not self.turn_task.done() and waited < self.RING_WAIT_S:
             await asyncio.sleep(0.5)
             waited += 0.5
+        current = self._timers.get(timer_id)
+        if current is None or current.task is not asyncio.current_task():
+            return  # paused, extended, or cancelled while waiting to ring
         self._timers.pop(timer_id, None)
         self._save_timers()
         about = f" to {subject}" if subject else ""
@@ -1121,7 +1245,7 @@ class Hub:
             return
         if self._prime_task and not self._prime_task.done():
             self._prime_task.cancel()
-        self._prime_task = asyncio.create_task(prime(self._system_prompt(), self._window(self.character.id)))
+        self._prime_task = self._spawn(prime(self._system_prompt(), self._window(self.character.id)))
         # Priming is best-effort: a failure is logged here, never raised into the turn waiting on it.
         self._prime_task.add_done_callback(
             lambda t: t.cancelled() or t.exception() is None or log.debug("prime failed: %s", t.exception())
@@ -1164,7 +1288,7 @@ class Hub:
                     return
                 await self.broadcast("avatar.emotion", payload, None, None)
 
-        self._rest_task = asyncio.create_task(rest())
+        self._rest_task = self._spawn(rest())
 
     def _remember(self, char_id: str, user: str, assistant: str, own: bool = False) -> dict | None:
         """Append a user/assistant exchange; returns the assistant entry (None if she said nothing).
@@ -1268,7 +1392,7 @@ class Hub:
         # First run: the speech engines download their weights during warmup; the Ollama model is pulled alongside.
         if self.profile != "lite":
             await first_run.note_speech(self.cfg)
-        llm_ready = asyncio.create_task(first_run.ensure_llm(self.cfg))
+        llm_ready = self._spawn(first_run.ensure_llm(self.cfg))
         speech_ok = True
         for eng in () if self.profile == "lite" else (self.engines.stt, self.engines.tts):
             fn = getattr(eng, "warmup", None)
@@ -1317,13 +1441,13 @@ def create_app(cfg: Config, engines: Engines | None = None, warmup: bool = True)
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         log.info("engines: %s", engines.describe())
-        task = asyncio.create_task(hub.warmup()) if warmup else None
-        watchdog = asyncio.create_task(hub.open_mic_watchdog())
-        release = asyncio.create_task(hub.release_idle())
-        index = asyncio.create_task(hub.index_memory()) if hub.memory and hub.memory.embed else None
+        task = self._spawn(hub.warmup()) if warmup else None
+        watchdog = self._spawn(hub.open_mic_watchdog())
+        release = self._spawn(hub.release_idle())
+        index = self._spawn(hub.index_memory()) if hub.memory and hub.memory.embed else None
         hub.restore_timers()
         if cfg.proactive and recording is None:
-            hub._proactive_task = asyncio.create_task(hub.proactive_loop())
+            hub._proactive_task = self._spawn(hub.proactive_loop())
         yield
         for t in (
             task,
