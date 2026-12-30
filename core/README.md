@@ -165,7 +165,7 @@ from `HIKARI_KEY_<PROVIDER>` (for example `HIKARI_KEY_GROQ`); never commit one.
 | `--no-memory` | `HIKARI_MEMORY` | on (`1`; `0` turns it off) | Long-term memory between conversations; see [Long-term memory](#long-term-memory) |
 | `--memory-db` | `HIKARI_MEMORY_DB` | `~/Library/Application Support/Hikari/memory.sqlite3` (`:memory:` with `--engines mock` or a replay) | Long-term memory file; `:memory:` keeps nothing |
 | — | `HIKARI_EMBED_MODEL` | `embeddinggemma` (off with `--engines mock` or a replay) | Ollama embedding model for semantic memory recall |
-| — | `HIKARI_VOICE_DB` | `voices.sqlite3` beside the memory file (`:memory:` with `--engines mock` or a replay) | Voice-profile database file |
+| — | `HIKARI_VOICE_DB` | `~/Library/Application Support/Hikari/voices.sqlite3` (`:memory:` with `--engines mock` or a replay) | Voice-profile database file; `--memory-db` doesn't move it |
 
 **General and testing**
 
