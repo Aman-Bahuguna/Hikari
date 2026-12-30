@@ -1357,10 +1357,6 @@ def _extract_timer_target(text: str) -> dict:
     return args
 
 
-
-
-
-
 def _timer_change(text: str) -> tuple[str, dict] | None:
     """Pause, resume, or extend request for an existing timer, if this is one."""
     for pattern, tool in ((_PAUSE_TIMER, "timer.pause"), (_RESUME_TIMER, "timer.resume")):
@@ -1376,7 +1372,7 @@ def _timer_change(text: str) -> tuple[str, dict] | None:
         if hit is None or hit[2]:
             i += 1
             continue
-        durations.append((hit[0], tokens[i][1], tokens[hit[1] - 1][2]))
+        durations.append((hit[0], tokens[i].start, tokens[hit[1] - 1].end))
         i = hit[1]
     if not durations:
         return "timer.extend", {"add_seconds": 0}
