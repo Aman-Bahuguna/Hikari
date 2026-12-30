@@ -360,8 +360,9 @@ M2 and talked to through the protocol console, with screenshots of the stage. Wh
   last message only, never to the system prompt or the stored history, so the cached prefix from 2026-12-07 survives.
 - **Extraction runs in quiet moments, not after each reply.** Ollama keeps a single prompt cache, so an extraction
   request right after a turn would evict the primed prefix for the next one, and each pass takes 2–10 s on an M2.
-  The hub waits 20 s without a turn, extracts from the pending exchanges (at most the last 12 messages) for each
-  character, then primes again. A new turn cancels the pass and keeps the exchanges for later.
+  The hub waits 20 s without a turn, extracts from all pending exchanges for each character, oldest first in batches
+  of at most 12 messages, then primes again. A new turn cancels the pass and keeps the exchanges for later. A batch
+  that fails is tried again in the next pause, and dropped with a warning after 3 failed passes.
 - **Extraction prompt** (mem0's ADD/UPDATE/NOOP): the LLM gets the new exchanges and the related memories with ids
   and answers with JSON ops. `fact` is about the user and `self` is what she said about herself. Today's date is in
   the prompt so "tomorrow" is written as a date. The core skips an add that repeats a memory (trigram similarity
