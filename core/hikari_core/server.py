@@ -411,7 +411,7 @@ class Hub:
             return
         if self._memory_task and not self._memory_task.done():
             self._memory_task.cancel()
-        self._memory_task = self._spawn(self.memory_when_idle())
+        self._memory_task = asyncio.create_task(self.memory_when_idle())
 
     async def memory_when_idle(self) -> None:
         """After `memory_idle_s` without a turn, extract memories from the pending exchanges, then prime the LLM again.
@@ -717,7 +717,7 @@ class Hub:
                 coro = turn.run_text(text) if text is not None else turn.run_audio(samples, rate, reason)
             turn.own = own  # her own turns' instruction notes stay out of long-term memory (_remember)
             self.turn, self.turn_requester, self.turn_char_id = turn, requester, char.id
-            self.turn_task = self._spawn(coro)
+            self.turn_task = asyncio.create_task(coro)
             self.turn_task.add_done_callback(lambda t, tr=turn, cid=char.id: self._finished(tr, cid, t))
 
     # ---------- agent tools ----------
@@ -726,7 +726,7 @@ class Hub:
     RING_WAIT_S = 60.0  # a timer that rings mid-reply waits for her to finish, up to this long
 
     def _spawn(self, coro) -> asyncio.Task:
-        task = self._spawn(coro)
+        task = asyncio.create_task(coro)
         self._tool_tasks.add(task)
         task.add_done_callback(self._tool_tasks.discard)
         return task
@@ -1245,7 +1245,7 @@ class Hub:
             return
         if self._prime_task and not self._prime_task.done():
             self._prime_task.cancel()
-        self._prime_task = self._spawn(prime(self._system_prompt(), self._window(self.character.id)))
+        self._prime_task = asyncio.create_task(prime(self._system_prompt(), self._window(self.character.id)))
         # Priming is best-effort: a failure is logged here, never raised into the turn waiting on it.
         self._prime_task.add_done_callback(
             lambda t: t.cancelled() or t.exception() is None or log.debug("prime failed: %s", t.exception())
@@ -1288,7 +1288,7 @@ class Hub:
                     return
                 await self.broadcast("avatar.emotion", payload, None, None)
 
-        self._rest_task = self._spawn(rest())
+        self._rest_task = asyncio.create_task(rest())
 
     def _remember(self, char_id: str, user: str, assistant: str, own: bool = False) -> dict | None:
         """Append a user/assistant exchange; returns the assistant entry (None if she said nothing).
@@ -1392,7 +1392,7 @@ class Hub:
         # First run: the speech engines download their weights during warmup; the Ollama model is pulled alongside.
         if self.profile != "lite":
             await first_run.note_speech(self.cfg)
-        llm_ready = self._spawn(first_run.ensure_llm(self.cfg))
+        llm_ready = asyncio.create_task(first_run.ensure_llm(self.cfg))
         speech_ok = True
         for eng in () if self.profile == "lite" else (self.engines.stt, self.engines.tts):
             fn = getattr(eng, "warmup", None)
@@ -1441,13 +1441,13 @@ def create_app(cfg: Config, engines: Engines | None = None, warmup: bool = True)
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         log.info("engines: %s", engines.describe())
-        task = self._spawn(hub.warmup()) if warmup else None
-        watchdog = self._spawn(hub.open_mic_watchdog())
-        release = self._spawn(hub.release_idle())
-        index = self._spawn(hub.index_memory()) if hub.memory and hub.memory.embed else None
+        task = asyncio.create_task(hub.warmup()) if warmup else None
+        watchdog = asyncio.create_task(hub.open_mic_watchdog())
+        release = asyncio.create_task(hub.release_idle())
+        index = asyncio.create_task(hub.index_memory()) if hub.memory and hub.memory.embed else None
         hub.restore_timers()
         if cfg.proactive and recording is None:
-            hub._proactive_task = self._spawn(hub.proactive_loop())
+            hub._proactive_task = asyncio.create_task(hub.proactive_loop())
         yield
         for t in (
             task,
