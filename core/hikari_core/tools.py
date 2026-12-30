@@ -172,6 +172,26 @@ _CANCEL_TIMER = re.compile(
 )
 _CANCEL_ALL = re.compile(r"\b(?:all|both|every|sab|sabhi|saare|sare)\b|सारे|सभी", re.I)
 _MENTIONS_TIMER = re.compile(r"\b(?:timer|alarm)s?\b|टाइमर|अलार्म", re.I)
+_PAUSE_TIMER = re.compile(
+    r"\b(?:pause|hold)\b.{0,40}\b(?:timer|alarm)s?\b"
+    r"|\b(?:timer|alarm)s?\b.{0,30}\b(?:pause|rok(?:o|\s+do|\s+de)?|ruk(?:o|\s+ja|\s+jao)?)\b"
+    r"|(?:टाइमर|अलार्म).{0,30}(?:रोक|पॉज़|पॉज)|(?:रोक|पॉज़|पॉज).{0,30}(?:टाइमर|अलार्म)",
+    re.I,
+)
+_RESUME_TIMER = re.compile(
+    r"\b(?:resume|continue|unpause)\b.{0,40}\b(?:timer|alarm)s?\b"
+    r"|\b(?:timer|alarm)s?\b.{0,30}\b(?:resume|continue|unpause|phir\s+(?:se\s+)?(?:chalu|shuru)|"
+    r"dobara\s+(?:chalu|shuru)|chalu\s+kar(?:o|\s+do)?)\b"
+    r"|(?:टाइमर|अलार्म).{0,30}(?:रिज़्यूम|रिज्यूम|फिर\s+(?:से\s+)?चालू|दोबारा\s+(?:चालू|शुरू)|चालू\s+कर)"
+    r"|(?:रिज़्यूम|रिज्यूम).{0,30}(?:टाइमर|अलार्म)",
+    re.I,
+)
+_EXTEND_TIMER = re.compile(
+    r"\b(?:add|extend|increase)\b.{0,60}\b(?:timer|alarm)s?\b"
+    r"|\b(?:timer|alarm)s?\b.{0,40}\b(?:extend|increase|add|badha(?:o|\s+do|\s+de)?|jod(?:o|\s+do|\s+de)?)\b"
+    r"|(?:टाइमर|अलार्म).{0,40}(?:बढ़ा|जोड़|ऐड)|(?:बढ़ा|जोड़).{0,40}(?:टाइमर|अलार्म)",
+    re.I,
+)
 _SET_TIMER_INTENT = re.compile(
     r"(?:"
     r"\b(?:set|start|create|add|put|make|schedule|begin)\s+(?:me\s+|up\s+|on\s+)?"
@@ -235,12 +255,13 @@ _LABEL_STOPWORDS = frozenset(
     {
         "a", "an", "the", "my", "our", "this", "that", "one", "running", "active", "current", "remaining",
         "still", "on", "in", "for", "of", "to", "is", "are", "left", "all", "both", "every", "any", "cancel",
-        "stop", "clear", "turn", "off", "check", "status", "timer", "timers", "alarm", "alarms", "please", "pls",
+        "stop", "clear", "turn", "off", "check", "status", "pause", "hold", "resume", "continue", "unpause", "extend", "increase", "add", "by", "more", "extra", "another",
+        "timer", "timers", "alarm", "alarms", "please", "pls",
         "mera", "mere", "meri", "wala", "wale", "wali", "ka", "ki", "ke", "mein", "me", "koi", "abhi",
-        "sab", "sabhi", "saare", "sare", "band", "karo", "kar", "do", "kya", "hai", "hain", "chal", "raha",
+        "sab", "sabhi", "saare", "sare", "band", "karo", "kar", "do", "kya", "hai", "hain", "chal", "raha", "pause", "rok", "roko", "ruk", "ruko", "resume", "phir", "dobara", "chalu", "shuru", "badha", "badhao", "jod", "jodo", "aur", "ko",
         "rahi", "rahe", "kitna", "kitni", "kitne", "time", "samay", "waqt", "der", "bacha", "bachi", "bache",
         "मेरा", "मेरे", "मेरी", "वाला", "वाले", "वाली", "का", "की", "के", "में", "कोई", "अभी", "सभी", "सारे",
-        "बंद", "करो", "रद्द", "कैंसल", "क्या", "है", "हैं", "चल", "रहा", "रही", "रहे", "कितना", "कितनी", "कितने",
+        "बंद", "करो", "रद्द", "कैंसल", "रोक", "पॉज़", "पॉज", "रिज़्यूम", "रिज्यूम", "फिर", "दोबारा", "चालू", "शुरू", "बढ़ा", "जोड़", "और", "को", "क्या", "है", "हैं", "चल", "रहा", "रही", "रहे", "कितना", "कितनी", "कितने",
         "समय", "टाइम", "वक्त", "देर", "बचा", "बची", "बचे", "बाकी", "टाइमर", "अलार्म",
     }
 )  # fmt: skip
@@ -1310,7 +1331,7 @@ def _extract_timer_target(text: str) -> dict:
     label_text = f"{text[: span[0]]} timer {text[span[1] :]}" if span is not None else text
     # Check "<label> timer" (e.g. "cancel my tea timer", "how long left on the pasta timer")
     if m := re.search(
-        r"(?:my|the|for|on|cancel|stop|clear|check|mera|mere|मेरा|मेरे)\s+"
+        r"(?:my|the|for|on|cancel|stop|clear|check|pause|hold|resume|continue|extend|add|to|mera|mere|मेरा|मेरे)\s+"
         r"([a-zA-Z\u0900-\u097f][\w\u0900-\u097f -]{0,30}?)\s+"
         r"(?:(?:wala|wale|ka|ki|ke|वाला|वाले|का|की|के)\s+)?(?:timer|alarm|टाइमर|अलार्म)s?\b",
         label_text,
@@ -1334,6 +1355,46 @@ def _extract_timer_target(text: str) -> dict:
             if non_dur:
                 args["label"] = cand
     return args
+
+
+
+
+
+
+def _timer_change(text: str) -> tuple[str, dict] | None:
+    """Pause, resume, or extend request for an existing timer, if this is one."""
+    for pattern, tool in ((_PAUSE_TIMER, "timer.pause"), (_RESUME_TIMER, "timer.resume")):
+        if pattern.search(text):
+            return tool, _extract_timer_target(text)
+    if not _EXTEND_TIMER.search(text):
+        return None
+    tokens = _tokenize(text)
+    durations: list[tuple[int, int, int]] = []
+    i = 0
+    while i < len(tokens):
+        hit = _read_duration(tokens, i)
+        if hit is None or hit[2]:
+            i += 1
+            continue
+        durations.append((hit[0], tokens[i][1], tokens[hit[1] - 1][2]))
+        i = hit[1]
+    if not durations:
+        return "timer.extend", {"add_seconds": 0}
+    timer_at = re.search(r"\b(?:timer|alarm)s?\b|टाइमर|अलार्म", text, re.I)
+    by_at = re.search(r"\bby\b", text, re.I)
+    added = durations[0]
+    if by_at and timer_at and timer_at.start() < by_at.start():
+        added = next((d for d in durations if d[1] > by_at.start()), added)
+    elif timer_at and any(d[1] > timer_at.end() for d in durations):
+        after = [d for d in durations if d[1] > timer_at.end()]
+        verb_first = re.search(r"^\W*(?:please\s+)?(?:add|extend|increase)\b", text, re.I)
+        if not verb_first or durations[0][1] > timer_at.end():
+            added = after[0]
+    cleaned = text[: added[1]] + " " + text[added[2] :]
+    target = _extract_timer_target(cleaned)
+    target["add_seconds"] = added[0]
+    return "timer.extend", target
+
 
 
 def countdown_reply(text: str) -> str | None:
@@ -1372,6 +1433,26 @@ def detect(text: str, apps: dict[str, str] | None = None, timers: int = 0) -> De
             if timers
             else "(They asked you to cancel a timer, but none is running. Tell them briefly.)"
         )
+    elif (change := _timer_change(text)) is not None:
+        tool, target = change
+        if tool == "timer.extend" and not target.get("add_seconds"):
+            out.notes.append("(They asked to add time to a timer but did not say how much. Ask how long to add; do not claim it was changed.)")
+            out.asks_delay = True
+        elif tool == "timer.extend" and target["add_seconds"] > MAX_TIMER_S:
+            out.notes.append("(They asked to add more than 24 hours to a timer. Say that is too long; do not claim it was changed.)")
+        else:
+            selector = {k: v for k, v in target.items() if k != "add_seconds"}
+            if not selector and (_CANCEL_ALL.search(text) or re.search(r"\b(?:timers|alarms)\b", text, re.I)):
+                target["all"] = True
+            verb = {"timer.pause": "Pause", "timer.resume": "Resume", "timer.extend": "Extend"}[tool]
+            out.calls.append(Call(tool, "read", f"{verb} the running timer(s)", target))
+            out.timer_span = (0, len(text))
+            done = {"timer.pause": "paused", "timer.resume": "resumed", "timer.extend": "extended"}[tool]
+            out.notes.append(
+                f"(You just {done} their timer, as they asked. Say so in a few words.)"
+                if timers
+                else "(They asked to change a timer, but none is running. Tell them briefly.)"
+            )
     elif _is_timer_status_query(text):
         target = _extract_timer_target(text)
         out.calls.append(Call("timer.status", "read", "Check the running timer(s)", target))
