@@ -1393,6 +1393,8 @@ def _timer_change(text: str) -> tuple[str, dict] | None:
 
 
 
+
+
 def countdown_reply(text: str) -> str | None:
     """Only accept a duration alone in response to a timer clarification."""
     value = text.strip().rstrip(" .!?।")
@@ -1432,10 +1434,16 @@ def detect(text: str, apps: dict[str, str] | None = None, timers: int = 0) -> De
     elif (change := _timer_change(text)) is not None:
         tool, target = change
         if tool == "timer.extend" and not target.get("add_seconds"):
-            out.notes.append("(They asked to add time to a timer but did not say how much. Ask how long to add; do not claim it was changed.)")
+            out.notes.append(
+                "(They asked to add time to a timer but did not say how much. "
+                "Ask how long to add; do not claim it was changed.)"
+            )
             out.asks_delay = True
         elif tool == "timer.extend" and target["add_seconds"] > MAX_TIMER_S:
-            out.notes.append("(They asked to add more than 24 hours to a timer. Say that is too long; do not claim it was changed.)")
+            out.notes.append(
+                "(They asked to add more than 24 hours to a timer. "
+                "Say that is too long; do not claim it was changed.)"
+            )
         else:
             selector = {k: v for k, v in target.items() if k != "add_seconds"}
             if not selector and (_CANCEL_ALL.search(text) or re.search(r"\b(?:timers|alarms)\b", text, re.I)):
