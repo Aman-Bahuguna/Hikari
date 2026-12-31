@@ -18,7 +18,7 @@ Start with [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the big picture an
 
 ## Set up your machine
 
-You'll need macOS 13 or later on Apple Silicon, Xcode Command Line Tools, Node 24, pnpm 12 and Rust 1.100 or later (via [rustup](https://rustup.rs)).
+You'll need macOS 13 or later on Apple Silicon, Xcode Command Line Tools, Node 24, pnpm 12, Rust 1.100 or later (via [rustup](https://rustup.rs)), and [uv](https://docs.astral.sh/uv/) for the Python core. The README's [Quick start](README.md#quick-start) has the install commands.
 
 ```bash
 git clone https://github.com/<your-username>/Hikari.git
@@ -40,56 +40,6 @@ For every browser-preview window, its sample-data behavior and the available con
 3. **Claim an issue before you start:** comment "I'd like to work on this" and wait until a maintainer or mentor assigns it to you. Please work on one issue at a time.
 4. If you've been assigned but can't continue, say so in the issue so someone else can pick it up. Assigned issues with no activity for 7 days may be reassigned.
 5. Have an idea that isn't an issue yet? Open one first, so we can agree on the scope before you write code.
-
-### 🤝 How to Claim Issues
-
-**Before commenting to claim:**
-- Read the issue description carefully
-- Check if there's any relevant discussion in comments
-- Make sure you understand what "done" looks like
-
-**When you comment:**
-```
-Hi! I'd like to work on this. I have experience with [mention relevant tech: TypeScript/Rust/Python/etc].
-
-Brief plan:
-1. ...
-2. ...
-
-Any questions before I start?
-```
-
-### 📋 Pull Request Checklist
-
-**Before opening the PR:**
-
-- [ ] Tests written/updated for the changes
-- [ ] Local checks pass (see [Check it before you push](#check-it-before-you-push): `pnpm check:protocol`, `pnpm -F desktop lint --max-warnings 0`, `pnpm -F desktop typecheck`, `pnpm -F desktop test`, `cargo fmt --check --manifest-path apps/desktop/src-tauri/Cargo.toml`, `cargo clippy --all-targets --manifest-path apps/desktop/src-tauri/Cargo.toml -- -D warnings`)
-- [ ] Documentation updated (README, docs/, or inline comments)
-- [ ] Commit messages follow conventional format: `type(scope): description`
-- [ ] PR description explains what changed, why, and how tested
-- [ ] No breaking changes without prior discussion
-
-**After opening the PR:**
-
-- [ ] Confirm all CI checks pass on the pull request
-- [ ] Confirm GitHub Actions applied the `area:` labels based on the files changed
-
-For eligible WOCS pull requests, **maintainers and mentors** add the `wocs` label and exactly one level label (`level 1`, `level 2`, or `level 3`) before merging.
-
-### ✍️ Commit Message Format
-
-Follow conventional commits:
-
-```
-feat(area): add new feature description
-fix(area): resolve bug description
-docs(area): update documentation
-style(area): formatting, missing semicolons, etc.
-refactor(area): code restructuring
-test(area): add or update tests
-chore(area): maintenance, dependency updates
-```
 
 Questions are welcome in the issue itself or in Hikari's forum on the Code Social Discord. Please keep discussion public rather than in DMs, so everyone can learn from it.
 
@@ -120,7 +70,7 @@ cargo clippy --all-targets --manifest-path apps/desktop/src-tauri/Cargo.toml -- 
 
 ## Open a pull request
 
-1. Push your branch and open a pull request against `main`.
+1. Push your branch and open a pull request against `main`. Start its title with a type, for example `fix(core): …` or `docs: …`; a check looks for it.
 2. Fill in the template: what changed, the issue it closes (`Closes #123`), and how you verified it.
 3. For anything visible on screen, attach a screenshot or a short recording.
 4. A maintainer or mentor reviews it. Expect questions and requests for changes; that's a normal part of review, not a rejection.

@@ -28,40 +28,33 @@ She stands beside your windows, talks with you in English, हिंदी and H
 > [!NOTE]
 > Hikari is in early development. The desktop app runs from source and includes a scripted lip-sync demo. Local voice, memory (word and trigram search, with no embeddings yet), voice adaptation and approved Mac tools run through the core, as does the WhatsApp and Telegram phone bridge (not yet tested on real accounts), and Settings lets you choose her profile picture. Production hardening of the voice and language pipeline, memory embeddings and consolidation, and real-device verification of voice training and Mac automation are still in development.
 
-## 📋 Prerequisites
-
-| Requirement | Version | Purpose |
-|-------------|---------|---------|
-| **macOS** | 13+ (Apple Silicon) | Native desktop execution |
-| **Xcode Command Line Tools** | Latest | Rust compilation |
-| **Node.js** | 24.x | Frontend development |
-| **pnpm** | 12.x | Package management |
-| **Rust** | 1.100+ | Tauri native backend |
-| **uv** | Latest | Python environment |
-
-Install Node.js, Rust, pnpm, and uv. On a fresh Mac without [Homebrew](https://brew.sh), install Homebrew first or install Node.js 24 from [nodejs.org](https://nodejs.org/) (or use `n`, `fnm`, or `nvm`):
-```bash
-# Install Node.js 24 (Homebrew marks node@24 as keg-only, so add it to PATH)
-brew install node@24
-export PATH="$(brew --prefix node@24)/bin:$PATH"  # add to ~/.zshrc to persist
-
-# Install Rust via rustup
-curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
-source "$HOME/.cargo/env"
-rustup default stable
-rustup update 1.100
-
-# Install pnpm
-npm install -g pnpm@12
-
-# Install uv
-curl -LsSf https://astral.sh/uv/install.sh | sh
-source "$HOME/.local/bin/env"  # or restart your shell before running pnpm build
-```
-
 ## Quick start
 
-You’ll need macOS 13 or later on Apple Silicon, Xcode Command Line Tools, Node 24, pnpm 12, and Rust 1.100 or later. The Rust checks pin 1.100. [Rustup](https://rustup.rs) · [CI configuration](.github/workflows/rust.yml)
+You’ll need macOS 13 or later on Apple Silicon, Xcode Command Line Tools, Node 24, pnpm 12, Rust 1.100 or later, and [uv](https://docs.astral.sh/uv/) for the Python core. The Rust checks pin 1.100. [Rustup](https://rustup.rs) · [CI configuration](.github/workflows/rust.yml)
+
+<details>
+<summary><b>Install these tools</b></summary>
+
+With [Homebrew](https://brew.sh):
+
+```bash
+xcode-select --install
+
+# Node 24. Homebrew doesn't add it to your PATH by itself; put the export in ~/.zshrc to keep it.
+brew install node@24
+export PATH="$(brew --prefix node@24)/bin:$PATH"
+
+npm install -g pnpm@12
+brew install uv
+
+# Rust
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+source "$HOME/.cargo/env"
+```
+
+Without Homebrew, install Node 24 from [nodejs.org](https://nodejs.org/) and uv from [its install page](https://docs.astral.sh/uv/getting-started/installation/).
+
+</details>
 
 ```bash
 git clone https://github.com/JayDev-27/Hikari.git
