@@ -1772,3 +1772,30 @@ def test_clock_time_followup_review_edge_cases():
     assert d_task.calls[0].tool == "timer.cancel"
     assert "at" not in d_task.calls[0].args
     assert d_task.calls[0].args.get("label") == "attend the 7 am meeting"
+
+
+def test_two_clock_times_in_one_request_ask_instead_of_dropping_one():
+    from datetime import datetime, timedelta, timezone
+
+    now = datetime(2026, 12, 31, 15, 0, tzinfo=timezone(timedelta(hours=5, minutes=30)))
+    for phrase in (
+        "set an alarm for 7 am and another for 8 am",
+        "set an alarm for 7 and 8 am",
+        "set an alarm for 7 am, 8 am",
+        "set a 7 am and 8 am alarm",
+        "remind me at 5 and 6 pm to stretch",
+        "7 aur 8 baje ka alarm laga do",
+        "सुबह 7 और 8 बजे का अलार्म लगा दो",
+    ):
+        d = detect(phrase, APPS, now=now)
+        assert d.calls == [] and d.notes, phrase
+
+    # One time next to something else is still one alarm.
+    for phrase, at in (
+        ("set an alarm for 7 am and open Safari", "7 AM"),
+        ("set an alarm for 7 am and call Mom at 8", "7 AM"),
+        ("remind me at 5 pm to call Mom and Dad", "5 PM"),
+        ("5 baje mummy ko call karo aur 8 baje ka alarm laga do", "8 PM"),
+    ):
+        d = detect(phrase, APPS, now=now)
+        assert [c.args["at"] for c in d.calls if c.tool == "timer.set"] == [at], phrase

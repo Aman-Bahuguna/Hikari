@@ -1843,6 +1843,33 @@ def _is_in_remind_span(claimed: list[tuple[int, int]], span: tuple[int, int]) ->
     return _has_overlap(claimed, span)
 
 
+def _asks_second_clock(tokens: list[_Tok], start_k: int, end_k: int, bounds: tuple[int, int]) -> bool:
+    """True when the clock time at `tokens[start_k:end_k]` is one of two in the same request ("7 am and another for
+    8 am", "7 aur 8 baje ka alarm"). Setting only one of them would lose the other without a word."""
+    ss, sent_end = bounds
+    k = end_k
+    if k < sent_end and tokens[k].low == ",":
+        k += 1
+    if k < sent_end and tokens[k].low in _CONNECTORS:
+        k += 1
+    if k > end_k and k < sent_end and not _starts_new_timer(tokens, k):
+        while k < sent_end and tokens[k].low in ("another", "one", "a", "second", "also", "for", "at", "ek", "एक"):
+            k += 1
+        hit = _read_clock_time(tokens, k, allow_bare=True) if k < sent_end else None
+        if hit is not None and hit[1] <= sent_end:
+            after = hit[1]
+            if after < sent_end and tokens[after].low in ("to", "for", "ka", "ki", "ke", "का", "की", "के"):
+                return True
+            if _is_action_boundary(tokens, after, sent_end):
+                return True
+    if start_k - 2 >= ss and tokens[start_k - 1].low in _CONNECTORS:
+        for j in range(max(ss, start_k - 9), start_k - 1):
+            hit = _read_clock_time(tokens, j, allow_bare=tokens[start_k - 2].kind == "num")
+            if hit is not None and hit[1] == start_k - 1:
+                return True
+    return False
+
+
 def _detect_clock_triggers(
     text: str,
     tokens: list[_Tok],
@@ -1899,6 +1926,9 @@ def _detect_clock_triggers(
             if hit is not None:
                 spec, end_k = hit
                 if end_k <= sent_end:
+                    if _asks_second_clock(tokens, clock_start, end_k, (_ss, sent_end)):
+                        add(_TimerMatch(None, None, True, (tokens[i].start, tokens[end_k - 1].end), kind="reminder"))
+                        continue
                     what, what_end = _extract_what_from_span(text, tokens, end_k)
                     end_char = what_end if what_end is not None else tokens[end_k - 1].end
                     add(_clock_to_match(spec, (tokens[i].start, end_char), what=what, kind="reminder", now=now))
@@ -1981,6 +2011,9 @@ def _detect_clock_triggers(
             if hit is not None:
                 spec, end_k = hit
                 if end_k <= sent_end:
+                    if _asks_second_clock(tokens, prep + 1, end_k, (_ss, sent_end)):
+                        add(_TimerMatch(None, None, True, (tokens[span_s].start, tokens[end_k - 1].end), kind=kind))
+                        continue
                     what, what_end = _extract_what_from_span(text, tokens, end_k)
                     if what is None and end_k + 1 < sent_end and tokens[end_k].low == "for":
                         stop_idx = sent_end
@@ -2110,6 +2143,10 @@ def _detect_clock_triggers(
                         break
             if not (has_hi_verb or has_en_verb):
                 continue
+            if _asks_second_clock(tokens, start_k, target_end, (_ss, target_end)):
+                add(_TimerMatch(None, None, True, (tokens[span_s].start, tokens[noun_end - 1].end), kind=kind))
+                matched_d = True
+                break
             what, what_end = _extract_what_from_span(text, tokens, noun_end)
             end_char = what_end if what_end is not None else tokens[noun_end - 1].end
             add(_clock_to_match(spec, (tokens[span_s].start, end_char), what=what, kind=kind, now=now))
