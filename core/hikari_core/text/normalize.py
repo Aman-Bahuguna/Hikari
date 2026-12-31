@@ -1,5 +1,6 @@
-"""Rewrite what TTS front ends misread (money, phone numbers, Indian digit grouping, units, fractions, decimals and
-clock times) into words they read correctly. Only the audio uses this: captions and history keep what she wrote.
+"""Rewrite what TTS front ends misread (money and price ranges, phone numbers, Indian digit grouping, units, plain and
+mixed fractions, decimals and clock times) into words they read correctly. Only the audio uses this: captions and
+history keep what she wrote.
 
 Checked against Kokoro's front ends (misaki for English and romanised Hinglish, espeak-ng for Devanagari) on
 2026-12-08. Without it, for example: "₹10,000" was read "rupee ten, zero zero zero", "Mujhe ₹200 chahiye" lost the
@@ -55,6 +56,12 @@ _EN_MONEY = re.compile(
     rf"(?:₹|\bRs\.?|\bINR)\s?({_NUM})(?:\s?(lakh|lac|crore|cr|k)\b)?(?:\s?(?:rupees|rupaye|rs\.?)\b)?",
     re.IGNORECASE,
 )
+# a range before the single price above, else it eats the first amount and "₹500-600" says "500 rupees-600"
+_EN_MONEY_RANGE = re.compile(
+    rf"(?:₹|\bRs\.?|\bINR)\s?({_NUM})\s?[-–—]\s?(?:₹\s?)?({_NUM})"
+    rf"(?:\s?(lakh|lac|crore|cr|k)\b)?(?:\s?(?:rupees|rupaye|rs\.?)\b)?",
+    re.IGNORECASE,
+)
 _EN_UNITS = {
     "km": "kilometres",
     "kms": "kilometres",
@@ -73,6 +80,10 @@ _EN_UNITS = {
 }
 _EN_UNIT = re.compile(rf"({_NUM})\s?(" + "|".join(sorted(_EN_UNITS, key=len, reverse=True)) + r")\b", re.IGNORECASE)
 _EN_FRACTIONS = {"1/2": "half", "1/4": "a quarter", "3/4": "three quarters", "1/3": "a third", "2/3": "two thirds"}
+# after a whole number "1/2" wants its article back: "2 and a half cups", not "2 and half cups"
+_EN_MIXED_FRACTIONS = _EN_FRACTIONS | {"1/2": "a half"}
+# a whole number + fraction before the plain fraction above, else "2 1/2" is read as "2 half"
+_MIXED_FRACTION = re.compile(r"(?<![\d/])(\d+)\s+([123])/([234])(?![\d/])")
 _FRACTION = re.compile(r"(?<![\d/])([123])/([234])(?![\d/])")
 _CLOCK = re.compile(r"(?<![\d:])([01]?\d|2[0-3]):([0-5]\d)(?![\d:])")
 _HASH_NUM = re.compile(r"#(\d)")
@@ -83,6 +94,21 @@ def _en_money(m: re.Match) -> str:
     scale = {"lac": "lakh", "cr": "crore", "k": "thousand"}.get(scale, scale)
     one = amount == "1" and not scale
     return f"{amount}{' ' + scale if scale else ''} {'rupee' if one else 'rupees'}"
+
+
+def _is_price_range(m: re.Match) -> bool:
+    """'₹500-600' and '₹500-1 lakh' are ranges; in '₹500 - 2 people' the dash is only a pause."""
+    low, high = (float(m.group(i).replace(",", "")) for i in (1, 2))
+    return high > low or bool(m.group(3))
+
+
+def _en_money_range(m: re.Match) -> str:
+    """'₹500-600' → '500 to 600 rupees': one rupees at the end, scale word kept after the second amount."""
+    if not _is_price_range(m):
+        return m.group(0)
+    scale = (m.group(3) or "").lower()
+    scale = {"lac": "lakh", "cr": "crore", "k": "thousand"}.get(scale, scale)
+    return f"{m.group(1)} to {m.group(2)}{' ' + scale if scale else ''} rupees"
 
 
 def _en_clock(m: re.Match) -> str:
@@ -98,13 +124,21 @@ def _en_unit(m: re.Match) -> str:
     return f"{amount} {word[:-1] if amount == '1' else word}"
 
 
+def _en_mixed_fraction(m: re.Match) -> str:
+    """'2 1/2' → '2 and a half'."""
+    frac = f"{m.group(2)}/{m.group(3)}"
+    return f"{m.group(1)} and {_EN_MIXED_FRACTIONS.get(frac, frac)}"
+
+
 def _en(text: str) -> str:
+    text = _EN_MONEY_RANGE.sub(_en_money_range, text)
     text = _EN_MONEY.sub(_en_money, text)
     text = _PHONE.sub(lambda m: _digits_one_by_one(m, "plus"), text)
     text = _GROUPED.sub(_ungroup, text)
     # "10:00 AM" → "10 AM": an "o'clock" before AM/PM sounds odd
     text = re.sub(r"\b([01]?\d|2[0-3]):00(?=\s?(?:[ap]\.?m\b))", r"\1", text, flags=re.IGNORECASE)
     text = _CLOCK.sub(_en_clock, text)
+    text = _MIXED_FRACTION.sub(_en_mixed_fraction, text)
     text = _FRACTION.sub(lambda m: _EN_FRACTIONS.get(m.group(0), m.group(0)), text)
     text = _EN_UNIT.sub(_en_unit, text)
     return _HASH_NUM.sub(r"number \1", text)
@@ -113,6 +147,11 @@ def _en(text: str) -> str:
 # ---------- Devanagari Hindi (espeak-ng) ----------
 
 _HI_MONEY = re.compile(rf"(?:₹|\bRs\.?|\bINR)\s?({_NUM})(\s?(?:लाख|करोड़|हज़ार|हजार))?(\s?(?:रुपये|रुपए|रुपया))?")
+# a range before the single price above, else it eats the first amount and "₹500-600" says "500 रुपये-600"
+_HI_MONEY_RANGE = re.compile(
+    rf"(?:₹|\bRs\.?|\bINR)\s?({_NUM})\s?[-–—]\s?(?:₹\s?)?({_NUM})(\s?(?:लाख|करोड़|हज़ार|हजार))?"
+    rf"(\s?(?:रुपये|रुपए|रुपया))?"
+)
 _HI_UNITS = {
     "km": "किलोमीटर",
     "kg": "किलो",
@@ -135,6 +174,13 @@ def _hi_money(m: re.Match) -> str:
     return f"{m.group(1)}{m.group(2) or ''} रुपये"
 
 
+def _hi_money_range(m: re.Match) -> str:
+    """'₹500-600' → '500 से 600 रुपये': one रुपये at the end, scale word kept after the second amount."""
+    if not _is_price_range(m):
+        return m.group(0)
+    return f"{m.group(1)} से {m.group(2)}{m.group(3) or ''} रुपये"
+
+
 def _hi_decimal(m: re.Match) -> str:
     whole = m.group(0)
     if whole in _HI_HALVES:
@@ -151,11 +197,19 @@ def _hi_clock(m: re.Match) -> str:
     return f"{h}{baje}" if mm == "00" else f"{h} बजकर {int(mm)} मिनट"
 
 
+def _hi_mixed_fraction(m: re.Match) -> str:
+    """'2 1/2' → '2 और आधा'."""
+    frac = f"{m.group(2)}/{m.group(3)}"
+    return f"{m.group(1)} और {_HI_FRACTIONS.get(frac, frac)}"
+
+
 def _hi(text: str) -> str:
+    text = _HI_MONEY_RANGE.sub(_hi_money_range, text)
     text = _HI_MONEY.sub(_hi_money, text)
     text = _PHONE.sub(lambda m: _digits_one_by_one(m, "प्लस"), text)
     text = _GROUPED.sub(lambda m: _ungroup(m, "लाख", "करोड़"), text)
     text = _HI_CLOCK.sub(_hi_clock, text)
+    text = _MIXED_FRACTION.sub(_hi_mixed_fraction, text)
     text = _FRACTION.sub(lambda m: _HI_FRACTIONS.get(m.group(0), m.group(0)), text)
     text = _HI_DECIMAL.sub(_hi_decimal, text)
     text = _HI_UNIT.sub(lambda m: f"{m.group(1)} {_HI_UNITS[m.group(2).lower()]}", text)

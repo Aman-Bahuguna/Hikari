@@ -18,12 +18,22 @@ from hikari_core.text.normalize import normalize_for_tts as n
         ("₹5k", "5 thousand rupees"),
         ("₹500 rupees", "500 rupees"),  # no "rupees rupees"
         ("₹1,50,000", "1 lakh 50000 rupees"),
+        # price ranges: one "rupees" at the end — not "₹500-600" → "500 rupees-600"
+        ("₹500-600", "500 to 600 rupees"),
+        ("₹500-₹600", "500 to 600 rupees"),
+        ("Rs 200-300 ka", "200 to 300 rupees ka"),
+        ("₹500-600 rupees", "500 to 600 rupees"),  # no "rupees rupees" across the range
+        ("₹500-1 lakh", "500 to 1 lakh rupees"),
+        # a dash used as a pause is no range
+        ("₹500 - 2 people", "500 rupees - 2 people"),
+        ("Pay ₹500—2 days left", "Pay 500 rupees—2 days left"),
         # Indian grouping and plain grouped numbers
         ("about 2,50,00,000 people", "about 2 crore 50 lakh people"),
         ("10,000 steps", "10000 steps"),
         # phone numbers digit by digit, but not years, ranges or amounts
         ("Call 9876543210", "Call 9 8 7 6 5 4 3 2 1 0"),
         ("+91 98765 43210", "plus 9 1 9 8 7 6 5 4 3 2 1 0"),
+        ("98765-43210", "9 8 7 6 5 4 3 2 1 0"),  # dashed, still digit by digit
         ("from 2020 - 2025", "from 2020 - 2025"),
         ("in 2026", "in 2026"),
         # clock times
@@ -34,6 +44,9 @@ from hikari_core.text.normalize import normalize_for_tts as n
         # fractions, units, hash numbers
         ("1/2 cup sugar", "half cup sugar"),
         ("3/4 done", "three quarters done"),
+        # whole number + fraction before the plain fraction, else "2 1/2" would be "2 half"
+        ("2 1/2 cups", "2 and a half cups"),
+        ("1 1/2 hours", "1 and a half hours"),
         ("5 km away", "5 kilometres away"),
         ("2kg aata", "2 kilos aata"),
         ("#1 fan", "number 1 fan"),
@@ -65,10 +78,14 @@ def test_english_and_hinglish(text, said):
         ("₹500 दे दो।", "500 रुपये दे दो।"),
         ("₹2 लाख रुपये चाहिए।", "2 लाख रुपये चाहिए।"),
         ("मेरे पास ₹1,50,000 हैं।", "मेरे पास 1 लाख 50000 रुपये हैं।"),
+        ("₹500-600 लगेंगे", "500 से 600 रुपये लगेंगे"),
+        ("₹500-600 रुपये लगेंगे।", "500 से 600 रुपये लगेंगे।"),  # no "रुपये रुपये" across the range
+        ("₹500 — 2 लोग", "500 रुपये — 2 लोग"),  # a pause, no range
         ("2.5 लाख रुपये।", "ढाई लाख रुपये।"),
         ("1.5 किलो", "डेढ़ किलो"),
         ("3.75 प्रतिशत", "3 दशमलव 7 5 प्रतिशत"),
         ("1/2 कप चीनी।", "आधा कप चीनी।"),
+        ("2 1/2 कप", "2 और आधा कप"),  # whole + fraction reads as "… और आधा …"
         ("5 km दूर है।", "5 किलोमीटर दूर है।"),
         ("10:30 बजे मिलते हैं।", "10 बजकर 30 मिनट मिलते हैं।"),
         ("मीटिंग 4:15 पर है।", "मीटिंग 4 बजकर 15 मिनट पर है।"),

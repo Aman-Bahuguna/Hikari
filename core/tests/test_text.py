@@ -1,4 +1,5 @@
 from hikari_core.text.language import guess_language
+from hikari_core.text.normalize import normalize_for_tts
 from hikari_core.text.sentences import SentenceSplitter
 from hikari_core.text.tags import Cue, TagParser, parse_tag
 
@@ -86,6 +87,24 @@ class TestSentences:
             "That will be 10,000 rupees only.",
             "Ok.",
         ]
+
+    def test_eager_keeps_dash_separated_price_ranges_in_one_chunk(self):
+        # "₹500-600" with a plain hyphen was never a soft boundary; an en/em dash or a spaced hyphen
+        # used to cut the range apart, so the normaliser only saw the first amount.
+        for dash in ("-", " - ", "–", " — "):
+            assert split_stream(f"It costs ₹500{dash}600 today.", eager=True) == [f"It costs ₹500{dash}600 today."]
+        assert split_stream("इसमें ₹500–600 लगेंगे।", eager=True) == ["इसमें ₹500–600 लगेंगे।"]
+
+    def test_eager_still_cuts_at_a_prose_dash(self):
+        parts = split_stream("The lights flickered – the door creaked open slowly.", eager=True)
+        assert parts == ["The lights flickered –", "the door creaked open slowly."]
+
+    def test_price_range_reaches_tts_as_one_normalised_sentence(self):
+        for dash in ("-", " - ", "–", " — "):
+            parts = split_stream(f"It costs ₹500{dash}600 today.", eager=True)
+            assert [normalize_for_tts(p) for p in parts] == ["It costs 500 to 600 rupees today."]
+        parts = split_stream("इसमें ₹500–600 लगेंगे।", eager=True)
+        assert [normalize_for_tts(p) for p in parts] == ["इसमें 500 से 600 रुपये लगेंगे।"]
 
 
 class TestTags:
