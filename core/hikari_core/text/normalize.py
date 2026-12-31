@@ -96,8 +96,16 @@ def _en_money(m: re.Match) -> str:
     return f"{amount}{' ' + scale if scale else ''} {'rupee' if one else 'rupees'}"
 
 
+def _is_price_range(m: re.Match) -> bool:
+    """'₹500-600' and '₹500-1 lakh' are ranges; in '₹500 - 2 people' the dash is only a pause."""
+    low, high = (float(m.group(i).replace(",", "")) for i in (1, 2))
+    return high > low or bool(m.group(3))
+
+
 def _en_money_range(m: re.Match) -> str:
     """'₹500-600' → '500 to 600 rupees': one rupees at the end, scale word kept after the second amount."""
+    if not _is_price_range(m):
+        return m.group(0)
     scale = (m.group(3) or "").lower()
     scale = {"lac": "lakh", "cr": "crore", "k": "thousand"}.get(scale, scale)
     return f"{m.group(1)} to {m.group(2)}{' ' + scale if scale else ''} rupees"
@@ -168,6 +176,8 @@ def _hi_money(m: re.Match) -> str:
 
 def _hi_money_range(m: re.Match) -> str:
     """'₹500-600' → '500 से 600 रुपये': one रुपये at the end, scale word kept after the second amount."""
+    if not _is_price_range(m):
+        return m.group(0)
     return f"{m.group(1)} से {m.group(2)}{m.group(3) or ''} रुपये"
 
 

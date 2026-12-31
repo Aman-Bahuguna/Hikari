@@ -23,6 +23,10 @@ from hikari_core.text.normalize import normalize_for_tts as n
         ("₹500-₹600", "500 to 600 rupees"),
         ("Rs 200-300 ka", "200 to 300 rupees ka"),
         ("₹500-600 rupees", "500 to 600 rupees"),  # no "rupees rupees" across the range
+        ("₹500-1 lakh", "500 to 1 lakh rupees"),
+        # a dash used as a pause is no range
+        ("₹500 - 2 people", "500 rupees - 2 people"),
+        ("Pay ₹500—2 days left", "Pay 500 rupees—2 days left"),
         # Indian grouping and plain grouped numbers
         ("about 2,50,00,000 people", "about 2 crore 50 lakh people"),
         ("10,000 steps", "10000 steps"),
@@ -76,6 +80,7 @@ def test_english_and_hinglish(text, said):
         ("मेरे पास ₹1,50,000 हैं।", "मेरे पास 1 लाख 50000 रुपये हैं।"),
         ("₹500-600 लगेंगे", "500 से 600 रुपये लगेंगे"),
         ("₹500-600 रुपये लगेंगे।", "500 से 600 रुपये लगेंगे।"),  # no "रुपये रुपये" across the range
+        ("₹500 — 2 लोग", "500 रुपये — 2 लोग"),  # a pause, no range
         ("2.5 लाख रुपये।", "ढाई लाख रुपये।"),
         ("1.5 किलो", "डेढ़ किलो"),
         ("3.75 प्रतिशत", "3 दशमलव 7 5 प्रतिशत"),
