@@ -10,8 +10,9 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
+use std::path::PathBuf;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, Runtime, WebviewWindow};
 
 pub const STAGE: &str = "stage";
@@ -135,6 +136,64 @@ fn parked_origin(ax: f64, ay: f64, aw: f64, ah: f64, ww: f64, wh: f64) -> (f64, 
     )
 }
 
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+struct SavedStagePosition {
+    x: f64,
+    y: f64,
+}
+
+fn stage_position_file<R: Runtime>(app: &AppHandle<R>) -> Result<PathBuf, String> {
+    app.path().app_config_dir().map(|dir| dir.join("stage-position.json"))
+        .map_err(|error| error.to_string())
+}
+
+fn clamped_origin(x: f64, y: f64, ax: f64, ay: f64, aw: f64, ah: f64, ww: f64, wh: f64) -> (f64, f64) {
+    let max_x = (ax + aw - ww).max(ax);
+    let max_y = (ay + ah - wh).max(ay);
+    (x.clamp(ax, max_x), y.clamp(ay, max_y))
+}
+
+/// Restore the saved logical position on its original monitor where possible.
+fn restore_position<R: Runtime>(app: &AppHandle<R>, window: &WebviewWindow<R>) -> bool {
+    let Ok(path) = stage_position_file(app) else { return false };
+    let Ok(raw) = std::fs::read_to_string(path) else { return false };
+    let Ok(saved) = serde_json::from_str::<SavedStagePosition>(&raw) else { return false };
+    if !saved.x.is_finite() || !saved.y.is_finite() { return false; }
+    let Ok(monitors) = window.available_monitors() else { return false };
+    let monitor = monitors.iter().find(|monitor| {
+        let scale = monitor.scale_factor();
+        let area = monitor.work_area();
+        let x = area.position.x as f64 / scale;
+        let y = area.position.y as f64 / scale;
+        let width = area.size.width as f64 / scale;
+        let height = area.size.height as f64 / scale;
+        saved.x >= x && saved.x < x + width && saved.y >= y && saved.y < y + height
+    }).cloned().or_else(|| window.primary_monitor().ok().flatten());
+    let Some(monitor) = monitor else { return false };
+    let scale = monitor.scale_factor();
+    let area = monitor.work_area();
+    let ax = area.position.x as f64 / scale;
+    let ay = area.position.y as f64 / scale;
+    let aw = area.size.width as f64 / scale;
+    let ah = area.size.height as f64 / scale;
+    let Ok(size) = window.outer_size() else { return false };
+    let Ok(window_scale) = window.scale_factor() else { return false };
+    let size = size.to_logical::<f64>(window_scale);
+    let (x, y) = clamped_origin(saved.x, saved.y, ax, ay, aw, ah, size.width, size.height);
+    window.set_position(tauri::LogicalPosition::new(x, y)).is_ok()
+}
+
+fn save_position<R: Runtime>(app: &AppHandle<R>, window: &WebviewWindow<R>) {
+    let (Ok(path), Ok(position), Ok(scale)) = (
+        stage_position_file(app), window.outer_position(), window.scale_factor(),
+    ) else { return };
+    let saved = SavedStagePosition { x: position.x as f64 / scale, y: position.y as f64 / scale };
+    let Some(parent) = path.parent() else { return };
+    if std::fs::create_dir_all(parent).is_err() { return; }
+    if let Ok(json) = serde_json::to_vec(&saved) { let _ = std::fs::write(path, json); }
+}
+
 /// Park the stage bottom-right of the primary display, above the Dock.
 ///
 /// Works in **logical points**: with mixed-DPI displays (e.g. a 2x Retina plus
@@ -166,7 +225,17 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
         .get_webview_window(STAGE)
         .expect("stage window declared in tauri.conf.json");
 
-    park(&window)?;
+    if !restore_position(app, &window) {
+        park(&window)?;
+    }
+
+    let position_app = app.clone();
+    let position_window = window.clone();
+    window.on_window_event(move |event| {
+        if matches!(event, tauri::WindowEvent::Moved(_)) {
+            save_position(&position_app, &position_window);
+        }
+    });
 
     #[cfg(target_os = "macos")]
     macos_float(&window)?;
@@ -289,7 +358,7 @@ fn spawn_cursor_poll<R: Runtime>(window: WebviewWindow<R>, state: Arc<StageState
 
 #[cfg(test)]
 mod parking_tests {
-    use super::parked_origin;
+    use super::{SavedStagePosition, clamped_origin, parked_origin};
 
     #[test]
     fn fits_stage_at_bottom_right_inside_work_area() {
@@ -297,6 +366,21 @@ mod parking_tests {
             parked_origin(0.0, 30.0, 1440.0, 870.0, 360.0, 450.0),
             (1056.0, 450.0)
         );
+    }
+
+    #[test]
+    fn saved_position_round_trips_as_logical_coordinates() {
+        let position = SavedStagePosition { x: -640.5, y: 128.25 };
+        let encoded = serde_json::to_string(&position).unwrap();
+        let decoded: SavedStagePosition = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded.x, position.x);
+        assert_eq!(decoded.y, position.y);
+    }
+
+    #[test]
+    fn restores_saved_position_without_letting_stage_leave_work_area() {
+        assert_eq!(clamped_origin(900.0, -50.0, 100.0, 40.0, 1200.0, 800.0, 360.0, 450.0),(900.0,40.0));
+        assert_eq!(clamped_origin(5000.0, 5000.0, -1200.0, 20.0, 900.0, 700.0, 400.0, 500.0),(-700.0,220.0));
     }
 
     #[test]
