@@ -1722,3 +1722,53 @@ def test_clock_time_review_fixes(tmp_path, monkeypatch):
     hub = app.state.hub
     assert "5 PM reminder (call Mom)" in hub._timer_desc({"seconds": 7200, "at": "5 PM", "label": "call Mom"})
     assert "2-hour timer" in hub._timer_desc({"seconds": 7200})
+
+
+def test_clock_time_followup_review_edge_cases():
+    from datetime import datetime, timedelta, timezone
+
+    tz = timezone(timedelta(hours=5, minutes=30))
+    now_3pm = datetime(2026, 12, 30, 15, 0, tzinfo=tz)
+
+    # Additional past-tense Hindi/Hinglish reminder and alarm creation statements must not fire.
+    for past in (
+        "usne mujhe 5 baje yaad dila di",
+        "उसने मुझे 5 बजे याद दिला दिए",
+        "उसने 5 बजे का अलार्म लगा दिया",
+        "usne 5 baje ka alarm set kiya",
+    ):
+        assert detect(past, APPS, now=now_3pm).calls == [], past
+
+    # AM/PM applied before subtracting minutes across 12.
+    d_q12pm = detect("set an alarm for quarter to 12 pm", APPS, now=now_3pm)
+    assert len(d_q12pm.calls) == 1 and d_q12pm.calls[0].args["at"] == "11:45 AM"
+    d_15_12am = detect("set an alarm for 15 to 12 am", APPS, now=now_3pm)
+    assert len(d_15_12am.calls) == 1 and d_15_12am.calls[0].args["at"] == "11:45 PM"
+
+    # Spoken minutes without AM/PM must not be silently dropped.
+    for phrase in ("set an alarm for seven thirty", "set an alarm for 7 30"):
+        d = detect(phrase, APPS, now=now_3pm)
+        assert len(d.calls) == 1 and d.calls[0].args["at"] == "7:30 PM", phrase
+
+    # Tonight/aaj raat after midnight resolves to upcoming night (next calendar date).
+    for phrase, expected_at in (
+        ("set an alarm for 12 tonight", "12 AM"),
+        ("aaj raat 12 baje ka alarm lagao", "12 AM"),
+        ("आज रात 1 बजे का अलार्म लगाओ", "1 AM"),
+    ):
+        d = detect(phrase, APPS, now=now_3pm)
+        assert len(d.calls) == 1 and d.calls[0].args["at"] == expected_at, phrase
+
+    # Bare clock hours work in selectors; duration units and clock text inside task labels stay separate.
+    for phrase in ("cancel the 7 alarm", "cancel my alarm at 7", "cancel my alarm for 7"):
+        d = detect(phrase, APPS, timers=1, now=now_3pm)
+        assert len(d.calls) == 1 and d.calls[0].tool == "timer.cancel", phrase
+        assert d.calls[0].args.get("at") == "7" and "label" not in d.calls[0].args, phrase
+
+    d_dur = detect("cancel the 7 minute timer", APPS, timers=1, now=now_3pm)
+    assert d_dur.calls[0].args.get("seconds") == 420 and "at" not in d_dur.calls[0].args
+
+    d_task = detect("cancel my timer to attend the 7 am meeting", APPS, timers=1, now=now_3pm)
+    assert d_task.calls[0].tool == "timer.cancel"
+    assert "at" not in d_task.calls[0].args
+    assert d_task.calls[0].args.get("label") == "attend the 7 am meeting"

@@ -440,7 +440,38 @@ _YAAD_DILA_REQUEST = frozenset(
         "dilana",
     )
 )
-_YAAD_PAST_AUX = frozenset(("दिया", "थी", "था", "थे", "diya", "tha", "thi", "the", "gaya", "गया"))
+_YAAD_PAST_AUX = frozenset(
+    (
+        "दिया",
+        "दी",
+        "दिए",
+        "दिये",
+        "दीं",
+        "थी",
+        "था",
+        "थे",
+        "diya",
+        "di",
+        "diye",
+        "tha",
+        "thi",
+        "the",
+        "gaya",
+        "gayi",
+        "gaye",
+        "गया",
+        "गई",
+        "गए",
+    )
+)
+_HI_PAST_AUX = _YAAD_PAST_AUX | frozenset(
+    ("किया", "की", "किए", "kiya", "ki", "kiye", "लगाया", "लगाई", "लगाए", "lagaya", "lagayi", "lagaye")
+)
+_SELECTOR_TIMER_NOUNS = frozenset(
+    ("alarm", "alarms", "timer", "timers", "reminder", "reminders", "अलार्म", "टाइमर", "रिमाइंडर")
+)
+_SELECTOR_LINKERS = frozenset(("ka", "ki", "ke", "pe", "par", "wala", "wale", "का", "की", "के", "पर", "वाला", "वाले"))
+_SELECTOR_AFTER_TAIL = frozenset(("set", "running", "active", "left", "going", "still", "started"))
 
 
 def local_timezone() -> tzinfo:
@@ -625,6 +656,7 @@ def _read_clock_time(tokens: list[_Tok], i: int, *, allow_bare: bool = False) ->
     has_clock_marker = False
     needs_clock_marker = False
     invalid = False
+    rolled_across_12 = False
     k = j
 
     # 1. Special words: noon / midday / midnight
@@ -648,6 +680,7 @@ def _read_clock_time(tokens: list[_Tok], i: int, *, allow_bare: bool = False) ->
                 hour, minute = raw_h, 15
             else:
                 hour, minute = (12 if raw_h == 1 else raw_h - 1), 45
+                rolled_across_12 = raw_h == 12
             needs_clock_marker = True
         else:
             return None
@@ -677,6 +710,7 @@ def _read_clock_time(tokens: list[_Tok], i: int, *, allow_bare: bool = False) ->
                 hour, minute = hv[0], 15
             else:
                 hour, minute = (12 if hv[0] == 1 else hv[0] - 1), 45
+                rolled_across_12 = hv[0] == 12
             has_clock_marker = True
             k = hv[1]
     # 4. HH:MM colon format
@@ -705,6 +739,8 @@ def _read_clock_time(tokens: list[_Tok], i: int, *, allow_bare: bool = False) ->
                         hour, minute = (12 if hv[0] == 1 else hv[0] - 1), 60 - val
                         if minute == 60:
                             hour, minute = hv[0], 0
+                        else:
+                            rolled_across_12 = hv[0] == 12
                     has_clock_marker = True
                     k = hv[1]
             if hour is None and 0 <= val <= 23:
@@ -723,11 +759,40 @@ def _read_clock_time(tokens: list[_Tok], i: int, *, allow_bare: bool = False) ->
                     has_clock_marker, is_bare_num, k = True, False, k + 2
                 elif k + 2 < n and tokens[k].low == "o" and tokens[k + 1].low == "'" and tokens[k + 2].low == "clock":
                     has_clock_marker, is_bare_num, k = True, False, k + 3
-                # Spoken "<h> <m>" only when followed by AM/PM or period word ("five thirty pm", "7 30 am")
+                # Spoken "<h> oh <1..9>" (e.g. "seven oh five")
+                elif (
+                    k + 1 < n
+                    and tokens[k].low in ("oh", "o")
+                    and 1 <= val <= 12
+                    and (om := _read_small_int(tokens, k + 1, hi=9)) is not None
+                    and 1 <= om[0] <= 9
+                    and not (
+                        om[1] < n
+                        and (
+                            _read_unit(tokens, om[1], after_digit=tokens[k + 1].kind == "num") is not None
+                            or tokens[om[1]].low in _DIGIT_ONLY_UNITS
+                        )
+                    )
+                ):
+                    minute = om[0]
+                    k = om[1]
+                    is_bare_num = False
+                    has_clock_marker = True
+                # Spoken "<h> <m>" with AM/PM/period ("five thirty pm"), or bare "seven thirty" / "7 30"
                 elif (sp_m := _read_small_int(tokens, k, hi=59)) is not None and 0 <= val <= 12:
                     m_after = _read_meridiem(tokens, sp_m[1])
                     p_after = _read_period_after(tokens, sp_m[1])
-                    if m_after[0] is not None or p_after[0] is not None:
+                    next_is_unit = sp_m[1] < n and (
+                        _read_unit(tokens, sp_m[1], after_digit=tokens[k].kind == "num") is not None
+                        or tokens[sp_m[1]].low in _DIGIT_ONLY_UNITS
+                    )
+                    looks_like_minutes = (
+                        allow_bare
+                        and 1 <= val <= 12
+                        and not next_is_unit
+                        and (10 <= sp_m[0] <= 59 or (tokens[k].kind == "num" and len(tokens[k].low) == 2))
+                    )
+                    if m_after[0] is not None or p_after[0] is not None or looks_like_minutes:
                         minute = sp_m[0]
                         k = sp_m[1]
                         is_bare_num = False
@@ -791,6 +856,12 @@ def _read_clock_time(tokens: list[_Tok], i: int, *, allow_bare: bool = False) ->
             meridiem = lead_period
             has_clock_marker = True
             is_bare_num = False
+
+    # Flip AM/PM when subtracting minutes from 12 crossed noon/midnight ("quarter to 12 pm" -> 11:45 AM).
+    if rolled_across_12 and meridiem == "pm":
+        meridiem = "am"
+    elif rolled_across_12 and meridiem == "am":
+        meridiem = "pm"
 
     # Hindi/Hinglish fractional clock idioms must have a clock marker (`बजे`/`baje`, `बजकर`, AM/PM, or period).
     if needs_clock_marker and not has_clock_marker:
@@ -890,6 +961,9 @@ def _resolve_clock_time(spec: _ClockSpec, now: datetime) -> tuple[datetime | Non
     hours = _candidate_hours(spec)
     if spec.day_offset is not None:
         dates = [now.date() + timedelta(days=spec.day_offset)]
+        # "12 tonight" / "aaj raat 12 baje" / "आज रात 1 बजे" refers to the upcoming night after midnight.
+        if spec.day_offset == 0 and spec.meridiem == "night" and all(0 <= h <= 5 for h in hours):
+            dates.append(now.date() + timedelta(days=1))
     elif spec.weekday is not None:
         delta = (spec.weekday - now.weekday()) % 7
         dates = [now.date() + timedelta(days=delta), now.date() + timedelta(days=delta + 7)]
@@ -1998,6 +2072,9 @@ def _detect_clock_triggers(
         ):
             has_hi_verb = True
             noun_end += 1
+        # Past-tense statements like "उसने 5 बजे का अलार्म लगा दिया" / "alarm set kiya" must not create an alarm.
+        if has_hi_verb and noun_end < sent_end and tokens[noun_end].low in _HI_PAST_AUX:
+            has_hi_verb = False
         # Check for an English verb before the clock time
         target_end = i
         if target_end > _ss and tokens[target_end - 1].low in (
@@ -2383,20 +2460,55 @@ _COMPOUND_HM = r"(\d{1,3})\s*(?:hours?|hrs?)\s+(?:and\s+)?(\d{1,3})\s*min(?:ute)
 
 
 def _extract_clock_target(text: str) -> tuple[str | None, tuple[int, int] | None]:
-    """Extract a clock-time selector (e.g. '7 AM', '5:30 PM', '7') and its char span from a timer query."""
+    """Extract a clock-time selector (e.g. '7 AM', '5:30 PM', '7') from a timer selector phrase only."""
     tokens = _tokenize(text)
     if not tokens:
         return None, None
     best: tuple[_ClockSpec, int, int] | None = None
-    for start_k in range(len(tokens)):
-        hit = _read_clock_time(tokens, start_k, allow_bare=False)
-        if hit is None:
+    allowed_after = _TAIL_SKIP | _SELECTOR_AFTER_TAIL
+
+    for i, tok in enumerate(tokens):
+        if tok.low not in _SELECTOR_TIMER_NOUNS:
             continue
-        spec, end_k = hit
-        if spec.invalid:
-            continue
-        if best is None or (end_k - start_k) > (best[1] - best[2]):
-            best = (spec, end_k, start_k)
+        ss, sent_end = _sentence_bounds(tokens, i)
+
+        # 1. Clock time immediately before the timer noun (allowing bare hour like "cancel the 7 alarm").
+        target_end = i
+        while target_end > ss and tokens[target_end - 1].low in _SELECTOR_LINKERS:
+            target_end -= 1
+        for start_k in range(max(ss, target_end - 8), target_end):
+            hit = _read_clock_time(tokens, start_k, allow_bare=True)
+            if hit is None:
+                continue
+            spec, end_k = hit
+            if spec.invalid or end_k != target_end:
+                continue
+            if best is None or (end_k - start_k) > (best[1] - best[2]):
+                best = (spec, end_k, start_k)
+        # Also allow a non-bare clock earlier in the modifier ("cancel my 7 am gym alarm").
+        if best is None:
+            for start_k in range(ss, target_end):
+                hit = _read_clock_time(tokens, start_k, allow_bare=False)
+                if hit is None:
+                    continue
+                spec, end_k = hit
+                if spec.invalid or end_k > target_end:
+                    continue
+                if best is None or (end_k - start_k) > (best[1] - best[2]):
+                    best = (spec, end_k, start_k)
+
+        # 2. Clock time immediately after "<noun> (at|for)" (never inside "<noun> to <task>").
+        if best is None and i + 2 < sent_end and tokens[i + 1].low in ("at", "for"):
+            hit = _read_clock_time(tokens, i + 2, allow_bare=True)
+            if hit is not None:
+                spec, end_k = hit
+                if (
+                    not spec.invalid
+                    and end_k <= sent_end
+                    and all(t.low in allowed_after for t in tokens[end_k:sent_end])
+                ):
+                    best = (spec, end_k, i + 2)
+
     if best is None:
         return None, None
     spec, end_k, start_k = best
