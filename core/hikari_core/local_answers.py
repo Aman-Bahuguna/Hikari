@@ -6,7 +6,7 @@ import re
 from datetime import datetime
 
 from .text.language import has_devanagari
-from .tools import Detected, format_remaining, label
+from .tools import Detected, format_clock_time, format_remaining, label
 
 # Only answer standalone requests here. A question *about* a tool, creative writing,
 # or a command with a second request still needs the conversation engine.
@@ -47,10 +47,17 @@ def standalone(text: str) -> str:
 
 
 def _describe_timer(t: dict, *, hindi: bool, hinglish: bool) -> str:
-    dur = label(t["seconds"])
+    at = t.get("at") or ""
     name = t.get("label") or ""
     paused = " (रुका हुआ)" if hindi else " (ruka hua)" if hinglish else " (paused)"
     suffix = paused if t.get("paused") else ""
+    if at:
+        if hindi:
+            return (f"{at} का रिमाइंडर ({name})" if name else f"{at} का रिमाइंडर") + suffix
+        if hinglish:
+            return (f"{at} ka reminder ({name})" if name else f"{at} ka reminder") + suffix
+        return (f"{at} reminder for {name}" if name else f"{at} reminder") + suffix
+    dur = label(t["seconds"])
     if hindi:
         return (f"{dur} टाइमर ({name})" if name else f"{dur} टाइमर") + suffix
     return (f"{dur} timer for {name}" if name else f"{dur} timer") + suffix
@@ -197,6 +204,27 @@ def answer(
                 return say("Timers cancelled.", "टाइमर बंद कर दिए।", "Timers band kar diye.")
             return say("No timers are running.", "कोई टाइमर नहीं चल रहा।", "Koi timer nahi chal raha.")
         if call.tool == "timer.set" and result.get("seconds") == call.args["seconds"]:
+            if found.timer_at is not None or call.args.get("at"):
+                at_en = call.args.get("at") or format_clock_time(found.timer_at)
+                at_hi = format_clock_time(found.timer_at, hindi=True) if found.timer_at else at_en
+                subject = call.args.get("label") or ""
+                if subject:
+                    return say(
+                        f"I'll remind you at {at_en} to {subject}.",
+                        f"मैं {at_hi} याद दिलाऊँगी: {subject}।",
+                        f"Main aapko {at_en} pe yaad dilaungi: {subject}.",
+                    )
+                if found.timer_kind == "alarm":
+                    return say(
+                        f"Alarm set for {at_en}.",
+                        f"{at_hi} का अलार्म लगा दिया।",
+                        f"{at_en} ka alarm laga diya.",
+                    )
+                return say(
+                    f"I'll remind you at {at_en}.",
+                    f"मैं {at_hi} याद दिलाऊँगी।",
+                    f"Main aapko {at_en} pe yaad dilaungi.",
+                )
             seconds = result["seconds"]
             h, rest = divmod(seconds, 3600)
             m, sec = divmod(rest, 60)
@@ -209,6 +237,18 @@ def answer(
                 f"Timer shuru ho gaya. {dur} baad yaad dilaungi.",
             )
         return None
+    if found.already_passed and not found.multi_note:
+        return say(
+            "That time has already passed today. What time would you like instead?",
+            "वह समय आज बीत चुका है। किसी दूसरे समय के लिए लगाऊँ?",
+            "Woh time aaj beet chuka hai. Kis dusre time ke liye lagaun?",
+        )
+    if found.too_long and not found.multi_note:
+        return say(
+            "Timers go up to 24 hours, so I can't set one that far ahead.",
+            "टाइमर अधिकतम 24 घंटे तक के होते हैं, इसलिए इतना आगे का नहीं लगा सकती।",
+            "Timers sirf 24 hours tak ke hote hain, isliye itna aage ka nahi laga sakti.",
+        )
     if found.asks_delay and not found.multi_note and len(found.notes) <= 1:
         return say(
             "How long should I set the timer for?",

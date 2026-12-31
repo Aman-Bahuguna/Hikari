@@ -94,10 +94,8 @@ def test_task_first_reminders():
         found, _ = calls(text, timers=1)
         assert found == [("timer.set", "read", {"seconds": expected_s, "label": expected_label})], text
 
-    # Wall-clock times, missing units, vague times, and sentence boundaries still ask for a countdown length.
+    # Missing units, vague times, day-only reminders, and sentence boundaries still ask for a countdown length.
     for text in (
-        "remind me to call mom at 5",
-        "remind me to call mom at 5 pm",
         "remind me to call mom tomorrow",
         "remind me to drink water in the morning",
         "remind me to drink water in a few minutes",
@@ -789,8 +787,6 @@ def test_partial_or_unreadable_timer_durations_ask_instead_of_guessing():
         "1 मिनट और कुछ सेकंड का टाइमर लगा दो",
         "कुछ मिनट 30 सेकंड का टाइमर लगा दो",
         "कुछ मिनट का टाइमर लगा दो",
-        "set an alarm for 7:30 am",
-        "7 बजे का अलार्म लगा दो",
         "remind me in foo minutes to check the oven",
     ):
         d = detect(text, APPS)
@@ -1262,3 +1258,544 @@ def test_restore_timers_skips_damaged_entries_and_invalid_utf8(tmp_path, caplog)
             assert list(restored.keys()) == ["good-1"]
             assert restored["good-1"].label == "pasta"
     assert any("skipping" in r.message for r in caplog.records)
+
+
+def _make_fake_dst_tz():
+    from datetime import UTC, datetime, timedelta, tzinfo
+
+    class _Zone(tzinfo):
+        _STD = timedelta(hours=-5)
+        _DST = timedelta(hours=-4)
+
+        def _is_dst_utc(self, utc_dt: datetime) -> bool:
+            start = datetime(2026, 3, 8, 7, 0, tzinfo=UTC)  # 02:00 EST -> 03:00 EDT
+            end = datetime(2026, 11, 1, 6, 0, tzinfo=UTC)  # 02:00 EDT -> 01:00 EST
+            return start <= utc_dt < end
+
+        def utcoffset(self, dt: datetime | None) -> timedelta:
+            if dt is None:
+                return self._STD
+            naive = dt.replace(tzinfo=None)
+            # Fall-back ambiguous hour: 2026-11-01 01:00..01:59
+            if datetime(2026, 11, 1, 1, 0) <= naive < datetime(2026, 11, 1, 2, 0):
+                return self._STD if dt.fold else self._DST
+            # Spring-forward gap: 2026-03-08 02:00..02:59 (uses pre-gap STD offset for fold=0)
+            if datetime(2026, 3, 8, 2, 0) <= naive < datetime(2026, 3, 8, 3, 0):
+                return self._DST if dt.fold else self._STD
+            if datetime(2026, 3, 8, 3, 0) <= naive < datetime(2026, 11, 1, 1, 0):
+                return self._DST
+            return self._STD
+
+        def dst(self, dt: datetime | None) -> timedelta:
+            return timedelta(hours=1) if self.utcoffset(dt) == self._DST else timedelta(0)
+
+        def tzname(self, dt: datetime | None) -> str:
+            return "EDT" if self.utcoffset(dt) == self._DST else "EST"
+
+        def fromutc(self, dt: datetime) -> datetime:
+            utc_naive = dt.replace(tzinfo=UTC)
+            if self._is_dst_utc(utc_naive):
+                local = (utc_naive + self._DST).replace(tzinfo=self, fold=0)
+                return local
+            local = (utc_naive + self._STD).replace(tzinfo=self)
+            # Mark second occurrence of 2026-11-01 01:00..01:59 with fold=1
+            naive = local.replace(tzinfo=None)
+            if datetime(2026, 11, 1, 1, 0) <= naive < datetime(2026, 11, 1, 2, 0):
+                return local.replace(fold=1)
+            return local
+
+    return _Zone()
+
+
+def test_clock_time_reminders_multilingual():
+    from datetime import datetime, timedelta, timezone
+
+    ist = timezone(timedelta(hours=5, minutes=30))
+    # 2026-12-30 06:00:00 IST
+    now = datetime(2026, 12, 30, 6, 0, 0, tzinfo=ist)
+
+    cases = (
+        ("set an alarm for 7 am", datetime(2026, 12, 30, 7, 0, tzinfo=ist), "7 AM", None),
+        ("remind me at 5 pm to call Mom", datetime(2026, 12, 30, 17, 0, tzinfo=ist), "5 PM", "call Mom"),
+        ("remind me to call Mom at 5 pm", datetime(2026, 12, 30, 17, 0, tzinfo=ist), "5 PM", "call Mom"),
+        ("set an alarm for 17:30", datetime(2026, 12, 30, 17, 30, tzinfo=ist), "5:30 PM", None),
+        ("set an alarm for half past six", datetime(2026, 12, 30, 6, 30, tzinfo=ist), "6:30 AM", None),
+        ("set an alarm for quarter to 7", datetime(2026, 12, 30, 6, 45, tzinfo=ist), "6:45 AM", None),
+        ("set an alarm for 7:30 a.m.", datetime(2026, 12, 30, 7, 30, tzinfo=ist), "7:30 AM", None),
+        ("remind me at noon to eat lunch", datetime(2026, 12, 30, 12, 0, tzinfo=ist), "12 PM", "eat lunch"),
+        ("remind me at midnight to check server", datetime(2026, 12, 31, 0, 0, tzinfo=ist), "12 AM", "check server"),
+        ("shaam 5 baje alarm laga do", datetime(2026, 12, 30, 17, 0, tzinfo=ist), "5 PM", None),
+        ("shaam 5 baje call mom yaad dila dena", datetime(2026, 12, 30, 17, 0, tzinfo=ist), "5 PM", "call mom"),
+        ("सुबह 7 बजे का अलार्म लगा दो", datetime(2026, 12, 30, 7, 0, tzinfo=ist), "7 AM", None),
+        (
+            "शाम 5 बजे मम्मी को कॉल करने की याद दिला देना",
+            datetime(2026, 12, 30, 17, 0, tzinfo=ist),
+            "5 PM",
+            "मम्मी को कॉल करने",
+        ),
+        ("साढ़े सात बजे का अलार्म लगा दो", datetime(2026, 12, 30, 7, 30, tzinfo=ist), "7:30 AM", None),
+        ("पौने सात बजे का अलार्म लगा दो", datetime(2026, 12, 30, 6, 45, tzinfo=ist), "6:45 AM", None),
+        ("सवा छह बजे का अलार्म लगा दो", datetime(2026, 12, 30, 6, 15, tzinfo=ist), "6:15 AM", None),
+        ("डेढ़ बजे का अलार्म लगा दो", datetime(2026, 12, 30, 13, 30, tzinfo=ist), "1:30 PM", None),
+        ("ढाई बजे का अलार्म लगा दो", datetime(2026, 12, 30, 14, 30, tzinfo=ist), "2:30 PM", None),
+        ("5 बजकर 30 मिनट का अलार्म लगा दो", datetime(2026, 12, 30, 17, 30, tzinfo=ist), "5:30 PM", None),
+        ("7 बजे का अलार्म लगा दो", datetime(2026, 12, 30, 7, 0, tzinfo=ist), "7 AM", None),
+        ("set an alarm for 7:30 am", datetime(2026, 12, 30, 7, 30, tzinfo=ist), "7:30 AM", None),
+    )
+    for text, expected_dt, expected_at, expected_label in cases:
+        d = detect(text, APPS, now=now)
+        assert len(d.calls) == 1, f"{text!r} -> {d}"
+        call = d.calls[0]
+        assert call.tool == "timer.set" and call.tier == "read", text
+        assert call.args["at"] == expected_at, text
+        assert call.args["ends_at"] == expected_dt.timestamp(), text
+        assert call.args["seconds"] == int(round(expected_dt.timestamp() - now.timestamp())), text
+        assert call.args.get("label") == expected_label, text
+        assert not d.asks_delay and not d.too_long, text
+
+
+def test_clock_time_passed_today_ambiguous_and_24h_cap():
+    from datetime import datetime, timedelta, timezone
+
+    from hikari_core.local_answers import answer
+
+    ist = timezone(timedelta(hours=5, minutes=30))
+
+    # Passed today rolls over to tomorrow
+    now_9 = datetime(2026, 12, 30, 9, 0, 0, tzinfo=ist)
+    d = detect("set an alarm for 7 am", APPS, now=now_9)
+    assert d.calls[0].args["seconds"] == 22 * 3600
+    assert d.calls[0].args["ends_at"] == datetime(2026, 12, 31, 7, 0, tzinfo=ist).timestamp()
+
+    # Ambiguous bare hour "at 7" picks the next upcoming 7 o'clock and states AM/PM
+    for now_dt, expected_s, expected_at in (
+        (datetime(2026, 12, 30, 6, 0, tzinfo=ist), 3600, "7 AM"),
+        (datetime(2026, 12, 30, 10, 0, tzinfo=ist), 9 * 3600, "7 PM"),
+        (datetime(2026, 12, 30, 20, 0, tzinfo=ist), 11 * 3600, "7 AM"),
+        (datetime(2026, 12, 30, 7, 0, tzinfo=ist), 12 * 3600, "7 PM"),
+    ):
+        d = detect("set an alarm for 7", APPS, now=now_dt)
+        assert d.calls[0].args["seconds"] == expected_s
+        assert d.calls[0].args["at"] == expected_at
+        reply = answer("set an alarm for 7", "en", d, {"seconds": expected_s}, now=now_dt)
+        assert reply == f"Alarm set for {expected_at}."
+
+    # Exact tie with explicit AM rolls forward 24h
+    now_7 = datetime(2026, 12, 30, 7, 0, tzinfo=ist)
+    d_tie = detect("set an alarm for 7 am", APPS, now=now_7)
+    assert d_tie.calls[0].args["seconds"] == 86400
+
+    # 24-hour cap: >24h says so and does not guess
+    now_10 = datetime(2026, 12, 30, 10, 0, tzinfo=ist)
+    for far in (
+        "set an alarm for tomorrow at 5 pm",
+        "remind me day after tomorrow at 5 pm to call Mom",
+        "parso subah 7 baje alarm laga do",
+        "set an alarm for next Monday at 7 am",
+    ):
+        d_far = detect(far, APPS, now=now_10)
+        assert d_far.calls == [] and d_far.too_long and not d_far.asks_delay, far
+        reply = answer(far, "en", d_far, now=now_10)
+        assert reply is not None and "24 hours" in reply, far
+
+    # Tomorrow within 24 hours is allowed
+    now_22 = datetime(2026, 12, 30, 22, 0, tzinfo=ist)
+    d_tmrw = detect("set an alarm for tomorrow at 7 am", APPS, now=now_22)
+    assert len(d_tmrw.calls) == 1 and d_tmrw.calls[0].args["seconds"] == 9 * 3600
+
+
+def test_clock_time_non_triggers_and_invalid():
+    from datetime import datetime, timedelta, timezone
+
+    now = datetime(2026, 12, 30, 10, 0, tzinfo=timezone(timedelta(hours=5, minutes=30)))
+
+    for text in (
+        "the meeting is at 5 pm",
+        "what happened at 7 am?",
+        "I woke up at 7 am",
+        "don't set an alarm for 7 am",
+        "सुबह 7 बजे का अलार्म मत लगाओ",
+        "कल शाम 5 बजे मीटिंग है",
+    ):
+        d = detect(text, APPS, now=now)
+        assert d.calls == [] and d.notes == [] and not d.asks_delay, text
+
+    assert detect("when is my 7 am alarm?", APPS, timers=1, now=now).calls[0].tool == "timer.status"
+    assert detect("cancel my 7 am alarm", APPS, timers=1, now=now).calls[0].tool == "timer.cancel"
+
+    for bad in (
+        "set an alarm for 25:00",
+        "set an alarm for 13 pm",
+        "set an alarm for 0 am",
+        "set an alarm for 7:99",
+    ):
+        d_bad = detect(bad, APPS, now=now)
+        assert d_bad.calls == [] and d_bad.asks_delay, bad
+
+
+def test_clock_time_dst_transitions():
+    from datetime import datetime
+
+    tz = _make_fake_dst_tz()
+
+    # Spring-forward night (2026-03-08: 02:00 -> 03:00): 23:00 EST to 07:00 EDT is 7 hours, not 8.
+    spring_eve = datetime(2026, 3, 7, 23, 0, tzinfo=tz)
+    d_spring = detect("set an alarm for 7 am", APPS, now=spring_eve)
+    assert d_spring.calls[0].args["seconds"] == 7 * 3600
+    assert d_spring.timer_at.hour == 7 and d_spring.timer_at.minute == 0
+
+    # Fall-back night (2026-11-01: 02:00 -> 01:00): 23:00 EDT to 07:00 EST is 9 hours, not 8.
+    fall_eve = datetime(2026, 10, 31, 23, 0, tzinfo=tz)
+    d_fall = detect("set an alarm for 7 am", APPS, now=fall_eve)
+    assert d_fall.calls[0].args["seconds"] == 9 * 3600
+    assert d_fall.timer_at.hour == 7 and d_fall.timer_at.minute == 0
+
+    # Non-existent spring-forward time (02:30 AM) snaps forward to 03:00 EDT.
+    before_gap = datetime(2026, 3, 8, 1, 30, tzinfo=tz)
+    d_gap = detect("set an alarm for 2:30 am", APPS, now=before_gap)
+    assert d_gap.calls[0].args["seconds"] == 1800
+    assert (d_gap.timer_at.hour, d_gap.timer_at.minute) == (3, 0)
+
+    # Repeated fall-back time (01:30 AM): picks fold=0 before it, fold=1 between the two occurrences.
+    before_fold = datetime(2026, 11, 1, 1, 0, tzinfo=tz, fold=0)
+    d_f0 = detect("set an alarm for 1:30 am", APPS, now=before_fold)
+    assert d_f0.calls[0].args["seconds"] == 1800 and d_f0.timer_at.fold == 0
+
+    between_fold = datetime(2026, 11, 1, 1, 45, tzinfo=tz, fold=0)
+    d_f1 = detect("set an alarm for 1:30 am", APPS, now=between_fold)
+    assert d_f1.calls[0].args["seconds"] == 2700 and d_f1.timer_at.fold == 1
+
+    # Also exercise real IANA ZoneInfo when installed (Ubuntu CI / macOS).
+    try:
+        from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+        ny = ZoneInfo("America/New_York")
+        ny_spring = detect("set an alarm for 7 am", APPS, now=datetime(2026, 3, 7, 23, 0, tzinfo=ny))
+        assert ny_spring.calls[0].args["seconds"] == 7 * 3600
+        ny_fall = detect("set an alarm for 7 am", APPS, now=datetime(2026, 10, 31, 23, 0, tzinfo=ny))
+        assert ny_fall.calls[0].args["seconds"] == 9 * 3600
+    except (ImportError, ZoneInfoNotFoundError):
+        pass
+
+
+def test_clock_time_local_answers():
+    from datetime import datetime, timedelta, timezone
+
+    from hikari_core.local_answers import answer
+
+    ist = timezone(timedelta(hours=5, minutes=30))
+    now = datetime(2026, 12, 30, 10, 0, tzinfo=ist)
+
+    d_rem = detect("remind me at 5 pm to call Mom", APPS, now=now)
+    assert answer(
+        "remind me at 5 pm to call Mom", "en", d_rem, {"seconds": d_rem.calls[0].args["seconds"]}, now=now
+    ) == ("I'll remind you at 5 PM to call Mom.")
+    d_alarm = detect("set an alarm for 7 am", APPS, now=now)
+    assert answer("set an alarm for 7 am", "en", d_alarm, {"seconds": d_alarm.calls[0].args["seconds"]}, now=now) == (
+        "Alarm set for 7 AM."
+    )
+    d_hi = detect("शाम 5 बजे मम्मी को कॉल करने की याद दिला देना", APPS, now=now)
+    hi_reply = answer(
+        "शाम 5 बजे मम्मी को कॉल करने की याद दिला देना",
+        "hi",
+        d_hi,
+        {"seconds": d_hi.calls[0].args["seconds"]},
+        now=now,
+    )
+    assert hi_reply is not None and "शाम 5 बजे" in hi_reply and "मम्मी को कॉल करने" in hi_reply
+
+    d_mix = detect("shaam 5 baje call mom yaad dila dena", APPS, now=now)
+    mix_reply = answer(
+        "shaam 5 baje call mom yaad dila dena",
+        "hinglish",
+        d_mix,
+        {"seconds": d_mix.calls[0].args["seconds"]},
+        now=now,
+    )
+    assert mix_reply is not None and "5 PM" in mix_reply and "call mom" in mix_reply
+
+
+def test_clock_time_edge_regressions():
+    from datetime import datetime, timedelta, timezone
+
+    from hikari_core.tools import countdown_reply
+
+    ist = timezone(timedelta(hours=5, minutes=30))
+    now = datetime(2026, 12, 30, 6, 0, 0, tzinfo=ist)
+
+    # Hindi fractional duration must stay a countdown, never parsed as a clock time.
+    d_dur = detect("डेढ़ घंटे बाद मुझे याद दिला देना", APPS, now=now)
+    assert len(d_dur.calls) == 1 and d_dur.calls[0].args["seconds"] == 5400
+    assert d_dur.timer_at is None and "at" not in d_dur.calls[0].args
+
+    # Alarm followed by an independent app command runs both.
+    d_both = detect("set an alarm for 7 am and open Safari", APPS, now=now)
+    assert [(c.tool, c.args.get("at") or c.args.get("app")) for c in d_both.calls] == [
+        ("timer.set", "7 AM"),
+        ("open_app", "Safari"),
+    ]
+    d_gym_both = detect("set an alarm for 7 am for gym and open Safari", APPS, now=now)
+    assert [(c.tool, c.args.get("label") or c.args.get("app")) for c in d_gym_both.calls] == [
+        ("timer.set", "gym"),
+        ("open_app", "Safari"),
+    ]
+
+    # App verb inside reminder label does not open the app right now.
+    d_lbl = detect("remind me at 5 pm to open Safari", APPS, now=now)
+    assert [(c.tool, c.args.get("at"), c.args.get("label")) for c in d_lbl.calls] == [
+        ("timer.set", "5 PM", "open Safari")
+    ]
+
+    # Polite question mentioning "alarm" inside a reminder sets the reminder, not timer.status.
+    d_q = detect("Can you remind me at 5 pm to check my alarm?", APPS, timers=1, now=now)
+    assert [(c.tool, c.args.get("at"), c.args.get("label")) for c in d_q.calls] == [
+        ("timer.set", "5 PM", "check my alarm")
+    ]
+
+    # Standalone clock-time follow-ups resolve via countdown_reply + detect.
+    follow_en = countdown_reply("at 5 pm")
+    assert follow_en is not None
+    d_f_en = detect(follow_en, APPS, now=now)
+    assert len(d_f_en.calls) == 1 and d_f_en.calls[0].args["at"] == "5 PM"
+
+    follow_hi = countdown_reply("सुबह 7 बजे")
+    assert follow_hi is not None
+    d_f_hi = detect(follow_hi, APPS, now=now)
+    assert len(d_f_hi.calls) == 1 and d_f_hi.calls[0].args["at"] == "7 AM"
+
+
+def test_hub_clock_time_reminder_survives_restart(tmp_path, monkeypatch, assert_valid):
+    from datetime import datetime, timedelta, timezone
+
+    import hikari_core.server as server
+    from hikari_core.server import create_app
+
+    db_path = tmp_path / "memory.sqlite3"
+    timers_file = tmp_path / "timers.json"
+    tz = timezone(timedelta(hours=5, minutes=30))
+    clock = [datetime(2026, 12, 30, 16, 59, 58, tzinfo=tz)]
+
+    def fake_now():
+        return clock[0]
+
+    monkeypatch.setattr(server.Hub, "_now", staticmethod(fake_now))
+
+    def make_app():
+        return create_app(
+            Config(engines="auto", memory=True, memory_db=str(db_path)),
+            engines=Engines(stt=MockSTT(), llm=Recorder(), tts=MockTTS()),
+            warmup=False,
+        )
+
+    app1 = make_app()
+    frames1: list[dict] = []
+    with TestClient(app1) as client, client.websocket_connect("/ws") as ws:
+        ws.send_json(env("hello", {"role": "ui", "protocolVersion": PROTOCOL_VERSION}))
+        ws.receive_json()
+        ws.send_json(env("text.in", {"text": "remind me at 5 pm to call Mom"}))
+        req = until(ws, lambda f: f["type"] == "tool.request", frames1)["payload"]
+        res = until(ws, lambda f: f["type"] == "tool.result", frames1)["payload"]
+        until(ws, lambda f: f["type"] == "tts.end" and f["payload"].get("reason") == "complete", frames1)
+        assert req["tool"] == "timer.set" and req["args"]["at"] == "5 PM"
+        assert res["ok"] and res["result"]["at"] == "5 PM"
+        assert timers_file.exists()
+    said1 = " ".join(f["payload"]["text"] for f in frames1 if f["type"] == "tts.chunk")
+    assert "I'll remind you at 5 PM to call Mom." in said1
+    assert_valid(frames1)
+
+    # Step clock right past 5 PM before the second app restores timers (no setup race).
+    clock[0] = datetime(2026, 12, 30, 17, 0, 5, tzinfo=tz)
+    app2 = make_app()
+    frames2: list[dict] = []
+    with TestClient(app2) as client, client.websocket_connect("/ws") as ws:
+        ws.send_json(env("hello", {"role": "ui", "protocolVersion": PROTOCOL_VERSION}))
+        ws.receive_json()
+        until(ws, lambda f: f["type"] == "turn.start", frames2)
+        until(ws, lambda f: f["type"] == "tts.end", frames2)
+    said2 = " ".join(f["payload"]["text"] for f in frames2 if f["type"] == "tts.chunk")
+    assert "5 PM" in said2 and "call Mom" in said2
+    assert not app2.state.hub._timers
+    assert_valid(frames2)
+
+
+def test_clock_time_review_fixes(tmp_path, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+    import hikari_core.server as server
+    from hikari_core.local_answers import answer
+    from hikari_core.server import create_app
+    from hikari_core.tools import local_timezone
+
+    tz = timezone(timedelta(hours=5, minutes=30))
+    now = datetime(2026, 12, 30, 6, 0, tzinfo=tz)
+
+    # Past-tense Hindi/Hinglish must NOT create a reminder.
+    for past in (
+        "usne mujhe 5 baje yaad dilaya",
+        "उसने मुझे 5 बजे याद दिलाया",
+        "usne mujhe 5 baje yaad dila diya",
+        "उसने मुझे 5 बजे याद दिला दिया",
+        "5 minute baad usne yaad dilaya",
+    ):
+        assert detect(past, APPS, now=now).calls == [], past
+
+    # "today" time already passed is distinct from >24h too_long.
+    d_past = detect("set an alarm for 5 am today", APPS, now=now)
+    assert not d_past.calls and d_past.already_passed and not d_past.too_long
+    reply_past = answer("set an alarm for 5 am today", "en", d_past, now=now)
+    assert reply_past is not None and "already passed" in reply_past.lower()
+
+    # Independent action after task-first clock reminder runs both.
+    for phrase in (
+        "remind me to call Mom at 5 pm and open Safari",
+        "set a reminder to call Mom at 5 pm and open Safari",
+    ):
+        d = detect(phrase, APPS, now=now)
+        assert [(c.tool, c.args.get("at") or c.args.get("app")) for c in d.calls] == [
+            ("timer.set", "5 PM"),
+            ("open_app", "Safari"),
+        ], phrase
+
+    # Nested alarm phrase inside a countdown reminder keeps the countdown and label.
+    for phrase in (
+        "remind me in 5 minutes to set an alarm for 7 am",
+        "remind me to set an alarm for 7 am in 5 minutes",
+    ):
+        d = detect(phrase, APPS, now=now)
+        assert len(d.calls) == 1 and d.calls[0].tool == "timer.set", phrase
+        assert d.calls[0].args["seconds"] == 300 and "at" not in d.calls[0].args, phrase
+        assert d.calls[0].args.get("label") == "set an alarm for 7 am", phrase
+
+    # Rule-aware local timezone from TZ preserves DST rules when tzdata is available.
+    monkeypatch.setenv("TZ", "America/New_York")
+    try:
+        ny = ZoneInfo("America/New_York")
+    except ZoneInfoNotFoundError:
+        ny = None
+    if ny is not None:
+        got_tz = local_timezone()
+        assert getattr(got_tz, "key", None) == "America/New_York"
+
+    # Address clock-time alarms by saved time, and refresh `at` on extend/resume.
+    clock = [datetime(2026, 12, 30, 15, 0, tzinfo=tz)]
+    monkeypatch.setattr(server.Hub, "_now", staticmethod(lambda: clock[0]))
+    db_path = tmp_path / "review.sqlite3"
+    app = create_app(
+        Config(engines="auto", memory=True, memory_db=str(db_path)),
+        engines=Engines(stt=MockSTT(), llm=Recorder(), tts=MockTTS()),
+        warmup=False,
+    )
+    with TestClient(app) as client, client.websocket_connect("/ws") as ws:
+        ws.send_json(env("hello", {"role": "ui", "protocolVersion": PROTOCOL_VERSION}))
+        ws.receive_json()
+
+        def send(msg: str) -> list[dict]:
+            frames: list[dict] = []
+            ws.send_json(env("text.in", {"text": msg}))
+            until(ws, lambda f: f["type"] == "tts.end", frames)
+            return frames
+
+        send("set an alarm for 5 pm")
+        f_status = send("is my 5 pm alarm set?")
+        res_status = next(f["payload"]["result"] for f in f_status if f["type"] == "tool.result")
+        assert res_status["matched"] == 1 and res_status["timers"][0]["at"] == "5 PM"
+
+        f_ext = send("add 10 minutes to my 5 pm alarm")
+        res_ext = next(f["payload"]["result"] for f in f_ext if f["type"] == "tool.result")
+        assert res_ext["changed"] == 1 and res_ext["timers"][0]["at"] == "5:10 PM"
+
+        f_pause = send("pause my 5:10 pm alarm")
+        res_pause = next(f["payload"]["result"] for f in f_pause if f["type"] == "tool.result")
+        assert res_pause["changed"] == 1 and res_pause["timers"][0]["at"] == "5:10 PM"
+
+        clock[0] = datetime(2026, 12, 30, 15, 15, tzinfo=tz)
+        f_resume = send("resume my 5:10 pm alarm")
+        res_resume = next(f["payload"]["result"] for f in f_resume if f["type"] == "tool.result")
+        assert res_resume["changed"] == 1 and res_resume["timers"][0]["at"] == "5:25 PM"
+
+        f_cancel = send("cancel my 5:25 pm alarm")
+        res_cancel = next(f["payload"]["result"] for f in f_cancel if f["type"] == "tool.result")
+        assert res_cancel["cancelled"] == 1
+
+    # Missed clock-time reminder note uses saved `at`, not raw duration.
+    hub = app.state.hub
+    assert "5 PM reminder (call Mom)" in hub._timer_desc({"seconds": 7200, "at": "5 PM", "label": "call Mom"})
+    assert "2-hour timer" in hub._timer_desc({"seconds": 7200})
+
+
+def test_clock_time_followup_review_edge_cases():
+    from datetime import datetime, timedelta, timezone
+
+    tz = timezone(timedelta(hours=5, minutes=30))
+    now_3pm = datetime(2026, 12, 30, 15, 0, tzinfo=tz)
+
+    # Additional past-tense Hindi/Hinglish reminder and alarm creation statements must not fire.
+    for past in (
+        "usne mujhe 5 baje yaad dila di",
+        "उसने मुझे 5 बजे याद दिला दिए",
+        "उसने 5 बजे का अलार्म लगा दिया",
+        "usne 5 baje ka alarm set kiya",
+    ):
+        assert detect(past, APPS, now=now_3pm).calls == [], past
+
+    # AM/PM applied before subtracting minutes across 12.
+    d_q12pm = detect("set an alarm for quarter to 12 pm", APPS, now=now_3pm)
+    assert len(d_q12pm.calls) == 1 and d_q12pm.calls[0].args["at"] == "11:45 AM"
+    d_15_12am = detect("set an alarm for 15 to 12 am", APPS, now=now_3pm)
+    assert len(d_15_12am.calls) == 1 and d_15_12am.calls[0].args["at"] == "11:45 PM"
+
+    # Spoken minutes without AM/PM must not be silently dropped.
+    for phrase in ("set an alarm for seven thirty", "set an alarm for 7 30"):
+        d = detect(phrase, APPS, now=now_3pm)
+        assert len(d.calls) == 1 and d.calls[0].args["at"] == "7:30 PM", phrase
+
+    # Tonight/aaj raat after midnight resolves to upcoming night (next calendar date).
+    for phrase, expected_at in (
+        ("set an alarm for 12 tonight", "12 AM"),
+        ("aaj raat 12 baje ka alarm lagao", "12 AM"),
+        ("आज रात 1 बजे का अलार्म लगाओ", "1 AM"),
+    ):
+        d = detect(phrase, APPS, now=now_3pm)
+        assert len(d.calls) == 1 and d.calls[0].args["at"] == expected_at, phrase
+
+    # Bare clock hours work in selectors; duration units and clock text inside task labels stay separate.
+    for phrase in ("cancel the 7 alarm", "cancel my alarm at 7", "cancel my alarm for 7"):
+        d = detect(phrase, APPS, timers=1, now=now_3pm)
+        assert len(d.calls) == 1 and d.calls[0].tool == "timer.cancel", phrase
+        assert d.calls[0].args.get("at") == "7" and "label" not in d.calls[0].args, phrase
+
+    d_dur = detect("cancel the 7 minute timer", APPS, timers=1, now=now_3pm)
+    assert d_dur.calls[0].args.get("seconds") == 420 and "at" not in d_dur.calls[0].args
+
+    d_task = detect("cancel my timer to attend the 7 am meeting", APPS, timers=1, now=now_3pm)
+    assert d_task.calls[0].tool == "timer.cancel"
+    assert "at" not in d_task.calls[0].args
+    assert d_task.calls[0].args.get("label") == "attend the 7 am meeting"
+
+
+def test_two_clock_times_in_one_request_ask_instead_of_dropping_one():
+    from datetime import datetime, timedelta, timezone
+
+    now = datetime(2026, 12, 31, 15, 0, tzinfo=timezone(timedelta(hours=5, minutes=30)))
+    for phrase in (
+        "set an alarm for 7 am and another for 8 am",
+        "set an alarm for 7 and 8 am",
+        "set an alarm for 7 am, 8 am",
+        "set a 7 am and 8 am alarm",
+        "remind me at 5 and 6 pm to stretch",
+        "7 aur 8 baje ka alarm laga do",
+        "सुबह 7 और 8 बजे का अलार्म लगा दो",
+    ):
+        d = detect(phrase, APPS, now=now)
+        assert d.calls == [] and d.notes, phrase
+
+    # One time next to something else is still one alarm.
+    for phrase, at in (
+        ("set an alarm for 7 am and open Safari", "7 AM"),
+        ("set an alarm for 7 am and call Mom at 8", "7 AM"),
+        ("remind me at 5 pm to call Mom and Dad", "5 PM"),
+        ("5 baje mummy ko call karo aur 8 baje ka alarm laga do", "8 PM"),
+    ):
+        d = detect(phrase, APPS, now=now)
+        assert [c.args["at"] for c in d.calls if c.tool == "timer.set"] == [at], phrase

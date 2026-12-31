@@ -17,11 +17,14 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
+import os
 import re
 import uuid
 from bisect import bisect_left
 from dataclasses import dataclass, field
+from datetime import UTC, date, datetime, timedelta, tzinfo
 from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 log = logging.getLogger("hikari.tools")
 
@@ -85,7 +88,10 @@ _QUESTION_ABOUT_TIMER = re.compile(
     r"|^\W*(?:क्या\s+(?:मेरा|कोई|टाइमर)|कितना|कितनी|कितने|कब)\b",
     re.IGNORECASE,
 )
-_HAS_TIMER_TRIGGER = re.compile(r"\b(?:timers?|alarms?|remind)\b|टाइमर|अलार्म|याद\s*दिला|\byaad\s+dila", re.I)
+_HAS_TIMER_TRIGGER = re.compile(
+    r"\b(?:timers?|alarms?|reminders?|remind)\b|टाइमर|अलार्म|रिमाइंडर|याद\s*दिला|\byaad\s+dila",
+    re.I,
+)
 
 _DIGITS = str.maketrans("०१२३४५६७८९’", "0123456789'")
 _TOKEN_RX = re.compile(
@@ -173,9 +179,11 @@ _CANCEL_TIMER = re.compile(
 _CANCEL_ALL = re.compile(r"\b(?:all|both|every|sab|sabhi|saare|sare)\b|सारे|सभी", re.I)
 _MENTIONS_TIMER = re.compile(r"\b(?:timer|alarm)s?\b|टाइमर|अलार्म", re.I)
 # What may stand between the verb and "timer": one short phrase, never a second request or a condition.
+# Allow a colon inside clock times like `5:10 pm` while still stopping at clause-level colons.
+_NO_CLAUSE_BREAK = r"(?:[^.,;:!?।]|(?<=\d):(?=\d))"
 _SAME_PHRASE = (
     r"(?:(?!\b(?:and|then|aur|set|start|create|make|when|while|until|till|after|before|once|if)\b| और )"
-    r"[^.,;:!?।]){0,40}"
+    rf"{_NO_CLAUSE_BREAK}){{0,40}}"
 )
 _TIMER_NOUN = r"(?:\b(?:timer|alarm)s?\b|टाइमर|अलार्म)"
 _AGAIN = r"(?:\b(?:phir|fir)(?:\s+se)?|\b(?:dobara|wapas)|फिर(?:\s+से)?|दोबारा|वापस)"
@@ -201,9 +209,10 @@ _RESUME_TIMER = re.compile(
 )
 # English "add" needs "to the … timer": "add a 10 minute timer" asks for a new one.
 _EXTEND_TIMER = re.compile(
-    rf"\badd\b(?:(?!{_TIMER_NOUN})[^.,;:!?।]){{0,60}}\b(?:to|on|onto)\b(?:(?!{_TIMER_NOUN}){_SAME_PHRASE}){_TIMER_NOUN}"
+    rf"\badd\b(?:(?!{_TIMER_NOUN}){_NO_CLAUSE_BREAK}){{0,60}}\b(?:to|on|onto)\b"
+    rf"(?:(?!{_TIMER_NOUN}){_SAME_PHRASE}){_TIMER_NOUN}"
     rf"|\b(?:extend|increase)\b{_SAME_PHRASE}{_TIMER_NOUN}"
-    rf"|{_TIMER_NOUN}(?:(?!{_TIMER_NOUN})[^.,;:!?।]){{0,40}}"
+    rf"|{_TIMER_NOUN}(?:(?!{_TIMER_NOUN}){_NO_CLAUSE_BREAK}){{0,40}}"
     rf"(?:\b(?:add|extend|increase)\s+kar|\b(?:badha|jod)(?:o|\s+d[oe])?\b|{_MORE_HI}|ऐड)"
     rf"|(?:\b(?:badha|jod)(?:o|\s+d[oe])\b|{_MORE_HI}){_SAME_PHRASE}{_TIMER_NOUN}",
     re.I,
@@ -217,12 +226,13 @@ _NEGATED = re.compile(r"\b(?:mat|nahi|nahin)\b|(?<!\S)(?:मत|नहीं)(?!
 _SET_TIMER_INTENT = re.compile(
     r"(?:"
     r"\b(?:set|start|create|add|put|make|schedule|begin)\s+(?:me\s+|up\s+|on\s+)?"
-    r"(?:a\s+|an\s+|another\s+|new\s+)?(?:[\w\s-]{0,30}\s+)?(?:timer|alarm)\b"
-    r"|\bremind me in\b"
-    r"|\bremind me to\s+[^.!?]{1,60}\s+in\s+\S"
-    r"|\b(?:timer|alarm)\s+(?:laga(?:o|\s+do)?|set\s+kar(?:o|\s+do)?|shuru\s+kar(?:o|\s+do)?|chalu\s+kar(?:o|\s+do)?)\b"
-    r"|(?:टाइमर|अलार्म)\s*(?:लगा(?:ओ|\s*दो)?|सेट\s*कर(?:ो|\s*दो)?|शुरू\s*कर(?:ो|\s*दो)?|चालू\s*कर(?:ो|\s*दो)?)"
-    r"|बाद याद दिला"
+    r"(?:a\s+|an\s+|another\s+|new\s+)?(?:[\w\s-]{0,30}\s+)?(?:timer|alarm|reminder)\b"
+    r"|\bremind me (?:in|at|for)\b"
+    r"|\bremind me to\s+[^.!?]{1,60}\s+(?:in|at|for)\s+\S"
+    r"|\b(?:timer|alarm|reminder)\s+"
+    r"(?:laga(?:o|\s+do)?|set\s+kar(?:o|\s+do)?|shuru\s+kar(?:o|\s+do)?|chalu\s+kar(?:o|\s+do)?)\b"
+    r"|(?:टाइमर|अलार्म|रिमाइंडर)\s*(?:लगा(?:ओ|\s*दो)?|सेट\s*कर(?:ो|\s*दो)?|शुरू\s*कर(?:ो|\s*दो)?|चालू\s*कर(?:ो|\s*दो)?)"
+    r"|बाद याद दिला|याद\s*दिला|\byaad\s+dila"
     r")",
     re.I,
 )
@@ -313,6 +323,10 @@ class Detected:
     timer_span: tuple[int, int] | None = None  # slice of `text` consumed by the timer request, if any
     multi_note: bool = False  # True when `notes` was merged from more than one finding
     reply: str | None = None  # filled by the hub only after the action has an outcome
+    timer_at: datetime | None = None
+    timer_kind: str = "timer"
+    too_long: bool = False
+    already_passed: bool = False
 
 
 @dataclass(slots=True)
@@ -329,6 +343,646 @@ class _TimerMatch:
     what: str | None
     unreadable: bool
     span: tuple[int, int]
+    ends_at: float | None = None
+    at_time: datetime | None = None
+    kind: str = "timer"
+    too_long: bool = False
+    already_passed: bool = False
+
+
+@dataclass(slots=True)
+class _ClockSpec:
+    hour: int
+    minute: int
+    explicit_24h: bool = False
+    meridiem: str | None = None  # "am" | "pm" | "afternoon" | "night" | None
+    day_offset: int | None = None  # 0=today, 1=tomorrow
+    weekday: int | None = None  # 0=Monday .. 6=Sunday
+    force_too_long: bool = False
+    invalid: bool = False
+    has_hi: bool = False
+
+
+_PERIOD_WORDS: dict[str, str] = {
+    "morning": "am",
+    "subah": "am",
+    "subeh": "am",
+    "savere": "am",
+    "सुबह": "am",
+    "सवेरे": "am",
+    "प्रातः": "am",
+    "afternoon": "afternoon",
+    "dopahar": "afternoon",
+    "dopehar": "afternoon",
+    "दोपहर": "afternoon",
+    "evening": "pm",
+    "shaam": "pm",
+    "sham": "pm",
+    "शाम": "pm",
+    "night": "night",
+    "tonight": "night",
+    "raat": "night",
+    "रात": "night",
+}
+_WEEKDAYS: dict[str, int] = {
+    "monday": 0,
+    "mon": 0,
+    "सोमवार": 0,
+    "tuesday": 1,
+    "tue": 1,
+    "tues": 1,
+    "मंगलवार": 1,
+    "wednesday": 2,
+    "wed": 2,
+    "बुधवार": 2,
+    "thursday": 3,
+    "thu": 3,
+    "thurs": 3,
+    "गुरुवार": 3,
+    "बृहस्पतिवार": 3,
+    "friday": 4,
+    "fri": 4,
+    "शुक्रवार": 4,
+    "saturday": 5,
+    "sat": 5,
+    "शनिवार": 5,
+    "sunday": 6,
+    "sun": 6,
+    "रविवार": 6,
+    "इतवार": 6,
+}
+_BAJE_WORDS = frozenset(("बजे", "baje"))
+_BAJKAR_WORDS = frozenset(("बजकर", "bajkar", "bajke"))
+_CLOCK_NOUNS: dict[str, str] = {
+    "alarm": "alarm",
+    "अलार्म": "alarm",
+    "reminder": "reminder",
+    "रिमाइंडर": "reminder",
+    "timer": "timer",
+    "टाइमर": "timer",
+}
+_HI_CONNECTORS = frozenset(
+    ("pe", "par", "ko", "ka", "ki", "ke", "mujhe", "me", "mein", "पर", "को", "का", "की", "के", "मुझे", "में")
+)
+_HI_TASK_TAIL = frozenset(("ka", "ki", "ke", "mujhe", "का", "की", "के", "मुझे"))
+_YAAD_DILA_REQUEST = frozenset(
+    (
+        "दिला",
+        "दिलाओ",
+        "दिलाना",
+        "दिलाइये",
+        "दिलाइए",
+        "दिलादो",
+        "दिलादेना",
+        "दिलादीजिए",
+        "dila",
+        "dilao",
+        "dilana",
+    )
+)
+_YAAD_PAST_AUX = frozenset(
+    (
+        "दिया",
+        "दी",
+        "दिए",
+        "दिये",
+        "दीं",
+        "थी",
+        "था",
+        "थे",
+        "diya",
+        "di",
+        "diye",
+        "tha",
+        "thi",
+        "the",
+        "gaya",
+        "gayi",
+        "gaye",
+        "गया",
+        "गई",
+        "गए",
+    )
+)
+_HI_PAST_AUX = _YAAD_PAST_AUX | frozenset(
+    ("किया", "की", "किए", "kiya", "ki", "kiye", "लगाया", "लगाई", "लगाए", "lagaya", "lagayi", "lagaye")
+)
+_SELECTOR_TIMER_NOUNS = frozenset(
+    ("alarm", "alarms", "timer", "timers", "reminder", "reminders", "अलार्म", "टाइमर", "रिमाइंडर")
+)
+_SELECTOR_LINKERS = frozenset(("ka", "ki", "ke", "pe", "par", "wala", "wale", "का", "की", "के", "पर", "वाला", "वाले"))
+_SELECTOR_AFTER_TAIL = frozenset(("set", "running", "active", "left", "going", "still", "started"))
+
+
+def local_timezone() -> tzinfo:
+    """Return a rule-aware local timezone (ZoneInfo when discoverable) so DST transitions apply accurately."""
+    tz_env = os.environ.get("TZ", "").strip()
+    if tz_env:
+        candidate = tz_env.lstrip(":")
+        if "/zoneinfo/" in candidate:
+            candidate = candidate.split("/zoneinfo/", 1)[1]
+        try:
+            return ZoneInfo(candidate)
+        except (ZoneInfoNotFoundError, ValueError):
+            pass
+    try:
+        resolved = os.path.realpath("/etc/localtime")
+        if "/zoneinfo/" in resolved:
+            return ZoneInfo(resolved.split("/zoneinfo/", 1)[1])
+    except (OSError, ZoneInfoNotFoundError, ValueError):
+        pass
+    try:
+        etc_tz = Path("/etc/timezone").read_text(encoding="utf-8").strip()
+        if etc_tz:
+            return ZoneInfo(etc_tz)
+    except (OSError, ZoneInfoNotFoundError, ValueError):
+        pass
+    return datetime.now().astimezone().tzinfo or UTC
+
+
+def _aware_now(now: datetime | None) -> datetime:
+    if now is None:
+        return datetime.now(local_timezone())
+    if now.tzinfo is not None:
+        return now
+    return now.replace(tzinfo=local_timezone())
+
+
+def format_clock_time(dt: datetime, *, hindi: bool = False) -> str:
+    """Format a timezone-aware wall-clock time naturally in English (`5 PM`, `5:30 PM`) or Hindi (`शाम 5:30 बजे`)."""
+    h, m = dt.hour, dt.minute
+    h12 = h % 12 or 12
+    hm = f"{h12}" if m == 0 else f"{h12}:{m:02d}"
+    if hindi:
+        if 4 <= h < 12:
+            period = "सुबह"
+        elif 12 <= h < 17:
+            period = "दोपहर"
+        elif 17 <= h < 21:
+            period = "शाम"
+        else:
+            period = "रात"
+        return f"{period} {hm} बजे"
+    suffix = "AM" if h < 12 else "PM"
+    return f"{hm} {suffix}"
+
+
+def _read_small_int(tokens: list[_Tok], i: int, *, hi: int = 59) -> tuple[int, int] | None:
+    """Read an integer in `[0, hi]` from digits, English words, or Hindi/Hinglish words."""
+    if i >= len(tokens):
+        return None
+    tok = tokens[i]
+    if tok.kind == "num" and "." not in tok.low:
+        try:
+            v = int(tok.low)
+        except ValueError:
+            return None
+        return (v, i + 1) if 0 <= v <= hi else None
+    if tok.kind == "word":
+        if (en := _read_under_100(tokens, i)) is not None and 0 <= en[0] <= hi:
+            return en
+        if (hv := _HI_NUMS.get(tok.low)) is not None and 0 <= hv <= hi:
+            return hv, i + 1
+    return None
+
+
+def _read_day_prefix(tokens: list[_Tok], i: int) -> tuple[int | None, int | None, bool, int]:
+    """Read optional day qualifier before/after a clock time: `(day_offset, weekday, force_too_long, next_i)`."""
+    n = len(tokens)
+    if i >= n:
+        return None, None, False, i
+    w = tokens[i].low
+    if w in ("today", "aaj", "आज"):
+        return 0, None, False, i + 1
+    if w in ("tomorrow", "kal", "कल"):
+        return 1, None, False, i + 1
+    if w in ("parso", "parson", "परसों"):
+        return None, None, True, i + 1
+    if w == "day" and i + 2 < n and tokens[i + 1].low == "after" and tokens[i + 2].low == "tomorrow":
+        return None, None, True, i + 3
+    if w == "next" and i + 1 < n:
+        nxt = tokens[i + 1].low
+        if nxt == "week" or nxt in _WEEKDAYS:
+            return None, None, True, i + 2
+    if w in ("अगले", "agle") and i + 1 < n and tokens[i + 1].low in ("हफ्ते", "हफ़्ते", "सप्ताह", "hafte", "hafta"):
+        return None, None, True, i + 2
+    if w == "on" and i + 1 < n and (wd := _WEEKDAYS.get(tokens[i + 1].low)) is not None:
+        return None, wd, False, i + 2
+    if (wd := _WEEKDAYS.get(w)) is not None:
+        return None, wd, False, i + 1
+    return None, None, False, i
+
+
+def _read_meridiem(tokens: list[_Tok], i: int) -> tuple[str | None, int]:
+    """Read `am` / `pm` / `a.m.` / `p.m.` starting at `tokens[i]`."""
+    n = len(tokens)
+    if i >= n or tokens[i].kind != "word":
+        return None, i
+    w = tokens[i].low
+    if w in ("am", "pm"):
+        return w, i + 1
+    if (
+        w in ("a", "p")
+        and i + 2 < n
+        and tokens[i + 1].low == "."
+        and tokens[i + 2].low == "m"
+        and (i + 3 >= n or tokens[i + 3].low in (".", ",", "!", "?", ";", "।") or True)
+    ):
+        j = i + 3
+        if j < n and tokens[j].low == ".":
+            j += 1
+        return f"{w}m", j
+    return None, i
+
+
+def _read_period_after(tokens: list[_Tok], i: int) -> tuple[str | None, int]:
+    """Read optional trailing period (`in the morning`, `at night`, `morning`, `shaam ko`)."""
+    n = len(tokens)
+    j = i
+    if j + 2 < n and tokens[j].low == "in" and tokens[j + 1].low == "the":
+        if (p := _PERIOD_WORDS.get(tokens[j + 2].low)) is not None:
+            return p, j + 3
+    if j + 1 < n and tokens[j].low == "at" and tokens[j + 1].low == "night":
+        return "night", j + 2
+    if j < n and (p := _PERIOD_WORDS.get(tokens[j].low)) is not None:
+        return p, j + 1
+    return None, i
+
+
+def _merge_day(
+    d1: tuple[int | None, int | None, bool], d2: tuple[int | None, int | None, bool]
+) -> tuple[int | None, int | None, bool]:
+    return (
+        d1[0] if d1[0] is not None else d2[0],
+        d1[1] if d1[1] is not None else d2[1],
+        d1[2] or d2[2],
+    )
+
+
+def _read_clock_time(tokens: list[_Tok], i: int, *, allow_bare: bool = False) -> tuple[_ClockSpec, int] | None:
+    """Parse a clock time in English, Hinglish, or Hindi starting at `tokens[i]`.
+
+    Returns `(spec, next_tok_idx)` or `None`. Never treats a duration like `20 minutes` as a clock time.
+    """
+    n = len(tokens)
+    if i >= n:
+        return None
+    j = i
+    day_off, wkday, force_tl, j = _read_day_prefix(tokens, j)
+    if j < n and tokens[j].low in ("at", "for", "ko", "को", "pe", "par", "पर") and j > i:
+        j += 1
+
+    # Optional leading period word ("shaam 5 baje", "सुबह 7 बजे", "raat ko 10 baje")
+    lead_period: str | None = None
+    if j < n and (p := _PERIOD_WORDS.get(tokens[j].low)) is not None:
+        if tokens[j].low == "tonight" and day_off is None:
+            day_off = 0
+        lead_period = p
+        j += 1
+        if j < n and tokens[j].low in ("ko", "ke", "ki", "को", "के", "की", "at"):
+            j += 1
+    if j >= n:
+        return None
+
+    has_hi = any("\u0900" <= ch <= "\u097f" for ch in tokens[j].low) or (
+        lead_period is not None and any("\u0900" <= ch <= "\u097f" for ch in tokens[i].low)
+    )
+
+    tok = tokens[j]
+    hour: int | None = None
+    minute = 0
+    explicit_24h = False
+    is_bare_num = False
+    has_clock_marker = False
+    needs_clock_marker = False
+    invalid = False
+    rolled_across_12 = False
+    k = j
+
+    # 1. Special words: noon / midday / midnight
+    if tok.low in ("noon", "midday"):
+        hour, minute, explicit_24h, has_clock_marker, k = 12, 0, True, True, j + 1
+    elif tok.low == "midnight":
+        hour, minute, explicit_24h, has_clock_marker, k = 0, 0, True, True, j + 1
+    # 2. Hindi/Hinglish fractional clock idioms: साढ़े 7 बजे, सवा 6 बजे, पौने 7 बजे, डेढ़ बजे, ढाई बजे
+    # Require an explicit clock marker (`बजे`/`baje`, `बजकर`, AM/PM, or period word) and never match a duration unit.
+    elif tok.low in ("साढ़े", "साढे", "sadhe", "saadhe", "सवा", "sawa", "sava", "पौने", "paune"):
+        if (hv := _read_small_int(tokens, j + 1, hi=12)) is not None and 1 <= hv[0] <= 12:
+            raw_h, k = hv
+            if k < n and (
+                _read_unit(tokens, k, after_digit=tokens[j + 1].kind == "num") is not None
+                or tokens[k].low in _DIGIT_ONLY_UNITS
+            ):
+                return None
+            if tok.low in ("साढ़े", "साढे", "sadhe", "saadhe"):
+                hour, minute = raw_h, 30
+            elif tok.low in ("सवा", "sawa", "sava"):
+                hour, minute = raw_h, 15
+            else:
+                hour, minute = (12 if raw_h == 1 else raw_h - 1), 45
+                rolled_across_12 = raw_h == 12
+            needs_clock_marker = True
+        else:
+            return None
+    elif tok.low in ("डेढ़", "dedh"):
+        if j + 1 < n and (
+            _read_unit(tokens, j + 1, after_digit=False) is not None or tokens[j + 1].low in _DIGIT_ONLY_UNITS
+        ):
+            return None
+        hour, minute, needs_clock_marker, k = 1, 30, True, j + 1
+    elif tok.low in ("ढाई", "dhai", "dhaai"):
+        if j + 1 < n and (
+            _read_unit(tokens, j + 1, after_digit=False) is not None or tokens[j + 1].low in _DIGIT_ONLY_UNITS
+        ):
+            return None
+        hour, minute, needs_clock_marker, k = 2, 30, True, j + 1
+    # 3. English spoken: "half past six", "[a] quarter past/to 7", "10 past/to 7"
+    elif tok.low == "half" and j + 1 < n and tokens[j + 1].low == "past":
+        if (hv := _read_small_int(tokens, j + 2, hi=12)) is not None and 1 <= hv[0] <= 12:
+            hour, minute, has_clock_marker, k = hv[0], 30, True, hv[1]
+    elif (tok.low == "quarter" and j + 1 < n and tokens[j + 1].low in ("past", "to")) or (
+        tok.low == "a" and j + 2 < n and tokens[j + 1].low == "quarter" and tokens[j + 2].low in ("past", "to")
+    ):
+        prep_idx = j + 1 if tok.low == "quarter" else j + 2
+        prep = tokens[prep_idx].low
+        if (hv := _read_small_int(tokens, prep_idx + 1, hi=12)) is not None and 1 <= hv[0] <= 12:
+            if prep == "past":
+                hour, minute = hv[0], 15
+            else:
+                hour, minute = (12 if hv[0] == 1 else hv[0] - 1), 45
+                rolled_across_12 = hv[0] == 12
+            has_clock_marker = True
+            k = hv[1]
+    # 4. HH:MM colon format
+    elif tok.kind == "clock":
+        h_s, m_s = tok.low.split(":", 1)
+        h_v, m_v = int(h_s), int(m_s)
+        if not (0 <= h_v <= 23 and 0 <= m_v <= 59):
+            invalid = True
+            hour, minute = h_v, m_v
+        else:
+            hour, minute = h_v, m_v
+            if h_v == 0 or h_v >= 13 or h_s.startswith("0"):
+                explicit_24h = True
+        has_clock_marker = True
+        k = j + 1
+    # 5. Numeric or word hour (+ optional past/to, o'clock, spoken minutes, bajkar/baje)
+    else:
+        if (mv := _read_small_int(tokens, j, hi=59)) is not None:
+            val, next_k = mv
+            if next_k < n and tokens[next_k].low in ("past", "to") and 1 <= val <= 59:
+                prep = tokens[next_k].low
+                if (hv := _read_small_int(tokens, next_k + 1, hi=12)) is not None and 1 <= hv[0] <= 12:
+                    if prep == "past":
+                        hour, minute = hv[0], val
+                    else:
+                        hour, minute = (12 if hv[0] == 1 else hv[0] - 1), 60 - val
+                        if minute == 60:
+                            hour, minute = hv[0], 0
+                        else:
+                            rolled_across_12 = hv[0] == 12
+                    has_clock_marker = True
+                    k = hv[1]
+            if hour is None and 0 <= val <= 23:
+                # Reject immediately following duration unit ("20 minutes", "5 hours", "30s")
+                if next_k < n and (
+                    _read_unit(tokens, next_k, after_digit=tok.kind == "num") is not None
+                    or tokens[next_k].low in _DIGIT_ONLY_UNITS
+                ):
+                    return None
+                hour, k = val, next_k
+                is_bare_num = True
+                # "<h> o'clock" / "<h> o clock" / "<h> oclock"
+                if k < n and tokens[k].low == "oclock":
+                    has_clock_marker, is_bare_num, k = True, False, k + 1
+                elif k + 1 < n and tokens[k].low == "o" and tokens[k + 1].low == "clock":
+                    has_clock_marker, is_bare_num, k = True, False, k + 2
+                elif k + 2 < n and tokens[k].low == "o" and tokens[k + 1].low == "'" and tokens[k + 2].low == "clock":
+                    has_clock_marker, is_bare_num, k = True, False, k + 3
+                # Spoken "<h> oh <1..9>" (e.g. "seven oh five")
+                elif (
+                    k + 1 < n
+                    and tokens[k].low in ("oh", "o")
+                    and 1 <= val <= 12
+                    and (om := _read_small_int(tokens, k + 1, hi=9)) is not None
+                    and 1 <= om[0] <= 9
+                    and not (
+                        om[1] < n
+                        and (
+                            _read_unit(tokens, om[1], after_digit=tokens[k + 1].kind == "num") is not None
+                            or tokens[om[1]].low in _DIGIT_ONLY_UNITS
+                        )
+                    )
+                ):
+                    minute = om[0]
+                    k = om[1]
+                    is_bare_num = False
+                    has_clock_marker = True
+                # Spoken "<h> <m>" with AM/PM/period ("five thirty pm"), or bare "seven thirty" / "7 30"
+                elif (sp_m := _read_small_int(tokens, k, hi=59)) is not None and 0 <= val <= 12:
+                    m_after = _read_meridiem(tokens, sp_m[1])
+                    p_after = _read_period_after(tokens, sp_m[1])
+                    next_is_unit = sp_m[1] < n and (
+                        _read_unit(tokens, sp_m[1], after_digit=tokens[k].kind == "num") is not None
+                        or tokens[sp_m[1]].low in _DIGIT_ONLY_UNITS
+                    )
+                    looks_like_minutes = (
+                        allow_bare
+                        and 1 <= val <= 12
+                        and not next_is_unit
+                        and (10 <= sp_m[0] <= 59 or (tokens[k].kind == "num" and len(tokens[k].low) == 2))
+                    )
+                    if m_after[0] is not None or p_after[0] is not None or looks_like_minutes:
+                        minute = sp_m[0]
+                        k = sp_m[1]
+                        is_bare_num = False
+                        has_clock_marker = True
+        else:
+            return None
+
+    if hour is None:
+        return None
+
+    # Hindi/Hinglish trailing markers: बजकर/bajkar/bajke <m> [मिनट/minutes], बजे/baje
+    if k < n and tokens[k].low in _BAJKAR_WORDS:
+        has_hi = has_hi or any("\u0900" <= ch <= "\u097f" for ch in tokens[k].low)
+        has_clock_marker = True
+        is_bare_num = False
+        k += 1
+        if (bm := _read_small_int(tokens, k, hi=59)) is not None:
+            minute = bm[0]
+            k = bm[1]
+            if (
+                k < n
+                and _read_unit(tokens, k, after_digit=True) is not None
+                and tokens[k].low
+                in (
+                    "min",
+                    "mins",
+                    "minute",
+                    "minutes",
+                    "मिनट",
+                    "मिनिट",
+                )
+            ):
+                k += 1
+        else:
+            invalid = True
+    elif k < n and tokens[k].low in _BAJE_WORDS:
+        has_hi = has_hi or any("\u0900" <= ch <= "\u097f" for ch in tokens[k].low)
+        has_clock_marker = True
+        is_bare_num = False
+        k += 1
+
+    # Explicit AM/PM
+    meridiem, k_after_m = _read_meridiem(tokens, k)
+    if meridiem is not None:
+        has_clock_marker = True
+        is_bare_num = False
+        k = k_after_m
+        if not (1 <= hour <= 12):
+            invalid = True
+    else:
+        # Trailing period word ("7 in the morning", "10 at night", "5 tonight")
+        p_trail, k_after_p = _read_period_after(tokens, k)
+        if p_trail is not None:
+            if tokens[k].low == "tonight" and day_off is None:
+                day_off = 0
+            meridiem = lead_period or p_trail
+            has_clock_marker = True
+            is_bare_num = False
+            k = k_after_p
+        elif lead_period is not None:
+            meridiem = lead_period
+            has_clock_marker = True
+            is_bare_num = False
+
+    # Flip AM/PM when subtracting minutes from 12 crossed noon/midnight ("quarter to 12 pm" -> 11:45 AM).
+    if rolled_across_12 and meridiem == "pm":
+        meridiem = "am"
+    elif rolled_across_12 and meridiem == "am":
+        meridiem = "pm"
+
+    # Hindi/Hinglish fractional clock idioms must have a clock marker (`बजे`/`baje`, `बजकर`, AM/PM, or period).
+    if needs_clock_marker and not has_clock_marker:
+        return None
+
+    # Bare number without am/pm, period, o'clock, baje, or HH:MM
+    if is_bare_num and not has_clock_marker:
+        if not allow_bare or not (1 <= hour <= 12):
+            return None
+        # Still reject if followed by a duration unit
+        if k < n and (
+            _read_unit(tokens, k, after_digit=tokens[j].kind == "num") is not None or tokens[k].low in _DIGIT_ONLY_UNITS
+        ):
+            return None
+
+    # Optional trailing day qualifier ("7 am tomorrow", "5 pm today")
+    if day_off is None and wkday is None and not force_tl:
+        t_day, t_wk, t_tl, k_after_d = _read_day_prefix(tokens, k)
+        if (t_day is not None or t_wk is not None or t_tl) and k_after_d > k:
+            day_off, wkday, force_tl = _merge_day((day_off, wkday, force_tl), (t_day, t_wk, t_tl))
+            k = k_after_d
+
+    # Reject invalid bare hours outside 1..12 when meridiem/baje was present, or >23 otherwise
+    if not invalid:
+        if meridiem is not None and not (1 <= hour <= 12):
+            invalid = True
+        elif not (0 <= hour <= 23 and 0 <= minute <= 59):
+            invalid = True
+        elif tok.kind == "clock" and meridiem is None and not explicit_24h and not (1 <= hour <= 12):
+            explicit_24h = True
+
+    spec = _ClockSpec(
+        hour=hour,
+        minute=minute,
+        explicit_24h=explicit_24h,
+        meridiem=meridiem,
+        day_offset=day_off,
+        weekday=wkday,
+        force_too_long=force_tl,
+        invalid=invalid,
+        has_hi=has_hi,
+    )
+    return spec, k
+
+
+def _candidate_hours(spec: _ClockSpec) -> list[int]:
+    h = spec.hour
+    if spec.meridiem == "am":
+        return [0 if h == 12 else h]
+    if spec.meridiem == "pm":
+        return [12 if h == 12 else h + 12]
+    if spec.meridiem == "afternoon":
+        return [12 if h == 12 else (h + 12 if 1 <= h <= 6 else h)]
+    if spec.meridiem == "night":
+        return [0 if h == 12 else (h + 12 if 6 <= h <= 11 else h)]
+    if spec.explicit_24h:
+        return [h]
+    # Ambiguous 12-hour clock time (1..12 with no AM/PM or period): try both AM and PM.
+    base = h % 12
+    return [base, base + 12]
+
+
+def _local_instants(d: date, h: int, m: int, tz: tzinfo) -> list[datetime]:
+    """Return valid timezone-aware datetimes for wall-clock `(d, h, m)` in `tz`.
+
+    Handles spring-forward gaps (snaps to first valid post-gap instant) and fall-back folds (both occurrences).
+    """
+    c0 = datetime(d.year, d.month, d.day, h, m, tzinfo=tz, fold=0)
+    rt0 = c0.astimezone(UTC).astimezone(tz)
+    if (rt0.date(), rt0.hour, rt0.minute) != (d, h, m):
+        hi = int(rt0.timestamp())
+        lo = hi - 4 * 3600
+        target_key = (d, h, m)
+        while lo < hi:
+            mid = (lo + hi) // 2
+            dt_mid = datetime.fromtimestamp(mid, tz)
+            if (dt_mid.date(), dt_mid.hour, dt_mid.minute) >= target_key:
+                hi = mid
+            else:
+                lo = mid + 1
+        return [datetime.fromtimestamp(lo, tz)]
+    c1 = datetime(d.year, d.month, d.day, h, m, tzinfo=tz, fold=1)
+    if c0.timestamp() != c1.timestamp():
+        return sorted((c0, c1), key=lambda dt: dt.timestamp())
+    return [c0]
+
+
+def _resolve_clock_time(spec: _ClockSpec, now: datetime) -> tuple[datetime | None, str]:
+    """Resolve `_ClockSpec` relative to timezone-aware `now`.
+
+    Returns `(target_dt, status)` where status is `"ok"`, `"too_long"`, or `"past"`.
+    """
+    if spec.force_too_long:
+        return None, "too_long"
+    tz = now.tzinfo
+    assert tz is not None
+    hours = _candidate_hours(spec)
+    if spec.day_offset is not None:
+        dates = [now.date() + timedelta(days=spec.day_offset)]
+        # "12 tonight" / "aaj raat 12 baje" / "आज रात 1 बजे" refers to the upcoming night after midnight.
+        if spec.day_offset == 0 and spec.meridiem == "night" and all(0 <= h <= 5 for h in hours):
+            dates.append(now.date() + timedelta(days=1))
+    elif spec.weekday is not None:
+        delta = (spec.weekday - now.weekday()) % 7
+        dates = [now.date() + timedelta(days=delta), now.date() + timedelta(days=delta + 7)]
+    else:
+        dates = [now.date(), now.date() + timedelta(days=1)]
+
+    now_ts = now.timestamp()
+    candidates: list[datetime] = []
+    for d in dates:
+        for h in hours:
+            for inst in _local_instants(d, h, spec.minute, tz):
+                if inst.timestamp() > now_ts:
+                    candidates.append(inst)
+    if not candidates:
+        return None, "past" if spec.day_offset == 0 else "too_long"
+    target = min(candidates, key=lambda dt: dt.timestamp())
+    if target.timestamp() - now_ts > MAX_TIMER_S:
+        return target, "too_long"
+    return target, "ok"
 
 
 def _tokenize(text: str) -> list[_Tok]:
@@ -1058,7 +1712,8 @@ def _match_suffix_triggers(tokens: list[_Tok], dur_by_start: dict[int, tuple[int
                 j < n
                 and tokens[j].low in ("याद", "yaad")
                 and j + 1 < n
-                and tokens[j + 1].low.startswith(("दिला", "dila"))
+                and tokens[j + 1].low in _YAAD_DILA_REQUEST
+                and not (j + 2 < n and tokens[j + 2].low in _YAAD_PAST_AUX)
             ):
                 dur_end = i - 1 if i > 0 and tokens[i - 1].low in ("के", "ke") else i
                 out.append((dur_end, j + 2))
@@ -1070,7 +1725,495 @@ def _in_question_clause(text: str, char_start: int) -> bool:
     return _QUESTION_ABOUT_TIMER.search(text[sent_start:]) is not None
 
 
-def _detect_timers(text: str, *, allow_questions: bool = False) -> list[_TimerMatch]:
+def _trim_hi_task(raw: str) -> str:
+    """Trim leading/trailing Hindi/Hinglish postpositions from a reminder task phrase."""
+    words = raw.strip(" ,.!?;।").split()
+    while words and words[0].lower() in _HI_CONNECTORS:
+        words.pop(0)
+    while words and words[-1].lower() in _HI_TASK_TAIL:
+        words.pop()
+    return " ".join(words)
+
+
+def _clock_to_match(
+    spec: _ClockSpec,
+    span: tuple[int, int],
+    *,
+    what: str | None,
+    kind: str,
+    now: datetime,
+) -> _TimerMatch:
+    if spec.invalid:
+        return _TimerMatch(None, what, True, span, kind=kind)
+    target, status = _resolve_clock_time(spec, now)
+    if status == "past":
+        return _TimerMatch(None, what, False, span, kind=kind, already_passed=True)
+    if status == "too_long" or target is None:
+        return _TimerMatch(None, what, False, span, at_time=target, kind=kind, too_long=True)
+    seconds = max(1, int(round(target.timestamp() - now.timestamp())))
+    return _TimerMatch(
+        seconds,
+        what,
+        False,
+        span,
+        ends_at=target.timestamp(),
+        at_time=target,
+        kind=kind,
+        too_long=False,
+    )
+
+
+def _day_prefix_back(tokens: list[_Tok], idx: int) -> int:
+    """Walk back over an optional day qualifier immediately preceding `tokens[idx]` (`at`/`for`)."""
+    if (
+        idx >= 3
+        and tokens[idx - 3].low == "day"
+        and tokens[idx - 2].low == "after"
+        and tokens[idx - 1].low == "tomorrow"
+    ):
+        return idx - 3
+    if (
+        idx >= 2
+        and tokens[idx - 2].low == "next"
+        and (tokens[idx - 1].low == "week" or tokens[idx - 1].low in _WEEKDAYS)
+    ):
+        return idx - 2
+    if (
+        idx >= 2
+        and tokens[idx - 2].low in ("अगले", "agle")
+        and tokens[idx - 1].low
+        in (
+            "हफ्ते",
+            "हफ़्ते",
+            "सप्ताह",
+            "hafte",
+            "hafta",
+        )
+    ):
+        return idx - 2
+    if idx >= 2 and tokens[idx - 2].low == "on" and tokens[idx - 1].low in _WEEKDAYS:
+        return idx - 2
+    if idx >= 1 and (
+        tokens[idx - 1].low in ("today", "tomorrow", "aaj", "kal", "parso", "parson", "आज", "कल", "परसों")
+        or tokens[idx - 1].low in _WEEKDAYS
+    ):
+        return idx - 1
+    return idx
+
+
+def _is_meridiem_dot(tokens: list[_Tok], idx: int) -> bool:
+    """True for the dots inside `a.m.` / `p.m.` so sentence splitting keeps them intact."""
+    if idx >= len(tokens) or tokens[idx].low != ".":
+        return False
+    if idx > 0 and idx + 1 < len(tokens) and tokens[idx - 1].low in ("a", "p") and tokens[idx + 1].low == "m":
+        return True
+    return idx >= 3 and tokens[idx - 1].low == "m" and tokens[idx - 2].low == "." and tokens[idx - 3].low in ("a", "p")
+
+
+def _sentence_bounds(tokens: list[_Tok], pos: int) -> tuple[int, int]:
+    start = pos
+    while start > 0 and (tokens[start - 1].low not in (".", "!", "?", ";", "।") or _is_meridiem_dot(tokens, start - 1)):
+        start -= 1
+    end = pos
+    while end < len(tokens) and (tokens[end].low not in (".", "!", "?", ";", "।") or _is_meridiem_dot(tokens, end)):
+        end += 1
+    return start, end
+
+
+def _is_action_boundary(tokens: list[_Tok], start: int, sent_end: int) -> bool:
+    """True when `tokens[start:sent_end]` holds only polite tail words or an independent action clause."""
+    k = start
+    while k < sent_end and tokens[k].low in _TAIL_SKIP:
+        k += 1
+    if k >= sent_end:
+        return True
+    if tokens[k].low == ",":
+        k += 1
+        while k < sent_end and tokens[k].low in _TAIL_SKIP:
+            k += 1
+        if k >= sent_end:
+            return True
+    if tokens[k].low in _CONNECTORS and k + 1 < sent_end:
+        nxt = k + 1
+        return tokens[nxt].low in _NEW_ACTION_VERBS or _starts_new_timer(tokens, nxt)
+    return tokens[k].low in _NEW_ACTION_VERBS or _starts_new_timer(tokens, k)
+
+
+def _is_in_remind_span(claimed: list[tuple[int, int]], span: tuple[int, int]) -> bool:
+    return _has_overlap(claimed, span)
+
+
+def _asks_second_clock(tokens: list[_Tok], start_k: int, end_k: int, bounds: tuple[int, int]) -> bool:
+    """True when the clock time at `tokens[start_k:end_k]` is one of two in the same request ("7 am and another for
+    8 am", "7 aur 8 baje ka alarm"). Setting only one of them would lose the other without a word."""
+    ss, sent_end = bounds
+    k = end_k
+    if k < sent_end and tokens[k].low == ",":
+        k += 1
+    if k < sent_end and tokens[k].low in _CONNECTORS:
+        k += 1
+    if k > end_k and k < sent_end and not _starts_new_timer(tokens, k):
+        while k < sent_end and tokens[k].low in ("another", "one", "a", "second", "also", "for", "at", "ek", "एक"):
+            k += 1
+        hit = _read_clock_time(tokens, k, allow_bare=True) if k < sent_end else None
+        if hit is not None and hit[1] <= sent_end:
+            after = hit[1]
+            if after < sent_end and tokens[after].low in ("to", "for", "ka", "ki", "ke", "का", "की", "के"):
+                return True
+            if _is_action_boundary(tokens, after, sent_end):
+                return True
+    if start_k - 2 >= ss and tokens[start_k - 1].low in _CONNECTORS:
+        for j in range(max(ss, start_k - 9), start_k - 1):
+            hit = _read_clock_time(tokens, j, allow_bare=tokens[start_k - 2].kind == "num")
+            if hit is not None and hit[1] == start_k - 1:
+                return True
+    return False
+
+
+def _detect_clock_triggers(
+    text: str,
+    tokens: list[_Tok],
+    *,
+    now: datetime,
+    allow_questions: bool,
+    claimed: list[tuple[int, int]],
+) -> list[_TimerMatch]:
+    """Match strictly intent-gated clock-time alarms and reminders in English, Hinglish, and Hindi."""
+    out: list[_TimerMatch] = []
+    n = len(tokens)
+
+    def add(m: _TimerMatch) -> None:
+        if not allow_questions and _in_question_clause(text, m.span[0]):
+            return
+        if _claim_span(claimed, m.span):
+            out.append(m)
+
+    # Pattern A: "remind me [day] (at|for) <clock> [to <what>]" or "remind me [day] <hi_clock> [to <what>]"
+    for i in range(n - 2):
+        if tokens[i].low != "remind" or tokens[i + 1].low != "me":
+            continue
+        _ss, sent_end = _sentence_bounds(tokens, i)
+        j = i + 2
+        if j < sent_end and tokens[j].low in ("today", "tomorrow", "aaj", "kal", "parso", "parson", "आज", "कल", "परसों"):
+            day_start = j
+            j += 1
+        elif (
+            j + 2 < sent_end
+            and tokens[j].low == "day"
+            and tokens[j + 1].low == "after"
+            and tokens[j + 2].low == "tomorrow"
+        ):
+            day_start = j
+            j += 3
+        elif (
+            j + 1 < sent_end
+            and tokens[j].low == "next"
+            and (tokens[j + 1].low == "week" or tokens[j + 1].low in _WEEKDAYS)
+        ):
+            day_start = j
+            j += 2
+        elif j + 1 < sent_end and tokens[j].low == "on" and tokens[j + 1].low in _WEEKDAYS:
+            day_start = j
+            j += 2
+        elif j < sent_end and tokens[j].low in _WEEKDAYS:
+            day_start = j
+            j += 1
+        else:
+            day_start = None
+        if j < sent_end and tokens[j].low in ("at", "for"):
+            clock_start = day_start if day_start is not None else j + 1
+            hit = _read_clock_time(tokens, clock_start, allow_bare=True)
+            if hit is not None:
+                spec, end_k = hit
+                if end_k <= sent_end:
+                    if _asks_second_clock(tokens, clock_start, end_k, (_ss, sent_end)):
+                        add(_TimerMatch(None, None, True, (tokens[i].start, tokens[end_k - 1].end), kind="reminder"))
+                        continue
+                    what, what_end = _extract_what_from_span(text, tokens, end_k)
+                    end_char = what_end if what_end is not None else tokens[end_k - 1].end
+                    add(_clock_to_match(spec, (tokens[i].start, end_char), what=what, kind="reminder", now=now))
+                    continue
+        # Mixed Hinglish: "remind me shaam 5 baje to call mom"
+        clock_start = day_start if day_start is not None else i + 2
+        if clock_start < sent_end and tokens[clock_start].low not in ("in", "after", "to", "about"):
+            hit = _read_clock_time(tokens, clock_start, allow_bare=False)
+            if hit is not None:
+                spec, end_k = hit
+                if end_k <= sent_end and (spec.has_hi or spec.meridiem is not None or spec.explicit_24h):
+                    what, what_end = _extract_what_from_span(text, tokens, end_k)
+                    end_char = what_end if what_end is not None else tokens[end_k - 1].end
+                    add(_clock_to_match(spec, (tokens[i].start, end_char), what=what, kind="reminder", now=now))
+
+    # Pattern B: "remind me to <what> [,] [day] (at|for) <clock>"
+    for i in range(n - 4):
+        if tokens[i].low != "remind" or tokens[i + 1].low != "me" or tokens[i + 2].low != "to":
+            continue
+        if _is_in_remind_span(claimed, (tokens[i].start, tokens[i + 2].end)):
+            continue
+        _ss, sent_end = _sentence_bounds(tokens, i)
+        for j in range(sent_end - 2, i + 3, -1):
+            if tokens[j].low not in ("at", "for"):
+                continue
+            day_s = _day_prefix_back(tokens, j)
+            clock_start = day_s if day_s < j else j + 1
+            hit = _read_clock_time(tokens, clock_start, allow_bare=tokens[j].low == "at")
+            if hit is None:
+                continue
+            spec, end_k = hit
+            if end_k > sent_end:
+                continue
+            # Ensure only trailing polite words/punctuation or an independent action remain after the clock time.
+            if not _is_action_boundary(tokens, end_k, sent_end):
+                continue
+            task_end_tok = day_s if day_s < j else j
+            if task_end_tok <= i + 3:
+                continue
+            what = text[tokens[i + 3].start : tokens[task_end_tok].start].strip(" ,")
+            if not what:
+                continue
+            add(
+                _clock_to_match(
+                    spec,
+                    (tokens[i].start, tokens[end_k - 1].end),
+                    what=what,
+                    kind="reminder",
+                    now=now,
+                )
+            )
+            break
+
+    # Pattern C: English prefix alarm/reminder/timer
+    for i, tok in enumerate(tokens):
+        kind = _CLOCK_NOUNS.get(tok.low)
+        if kind is None or tok.low in ("अलार्म", "रिमाइंडर", "टाइमर"):
+            continue
+        if _is_in_remind_span(claimed, (tok.start, tok.end)):
+            continue
+        _ss, sent_end = _sentence_bounds(tokens, i)
+        span_s = i
+        has_verb = False
+        for back in range(max(_ss, i - 4), i):
+            if tokens[back].low in _TIMER_VERBS:
+                if all(
+                    tokens[m].low in ("up", "on", "me", "a", "an", "the", "my", "another", "second", "new")
+                    for m in range(back + 1, i)
+                ):
+                    span_s = back
+                    has_verb = True
+                    break
+        if not has_verb:
+            continue
+        prep = i + 2 if i + 1 < sent_end and tokens[i + 1].low == "on" else i + 1
+        # C1: "<verb> [a/an] (alarm|reminder|timer) (for|at) <clock> [(to|for) <what>]"
+        if prep < sent_end and tokens[prep].low in ("for", "at"):
+            allow_bare = tokens[prep].low == "at" or kind in ("alarm", "reminder")
+            hit = _read_clock_time(tokens, prep + 1, allow_bare=allow_bare)
+            if hit is not None:
+                spec, end_k = hit
+                if end_k <= sent_end:
+                    if _asks_second_clock(tokens, prep + 1, end_k, (_ss, sent_end)):
+                        add(_TimerMatch(None, None, True, (tokens[span_s].start, tokens[end_k - 1].end), kind=kind))
+                        continue
+                    what, what_end = _extract_what_from_span(text, tokens, end_k)
+                    if what is None and end_k + 1 < sent_end and tokens[end_k].low == "for":
+                        stop_idx = sent_end
+                        for scan_k in range(end_k + 1, sent_end):
+                            tok_w = tokens[scan_k].low
+                            if tok_w in (",", ".", "!", "?", ";", "।") or _starts_new_timer(tokens, scan_k):
+                                stop_idx = scan_k
+                                break
+                            if (
+                                tok_w in _CONNECTORS
+                                and scan_k + 1 < sent_end
+                                and (
+                                    tokens[scan_k + 1].low in _NEW_ACTION_VERBS or _starts_new_timer(tokens, scan_k + 1)
+                                )
+                            ):
+                                stop_idx = scan_k
+                                break
+                            if tok_w in _NEW_ACTION_VERBS and scan_k > end_k + 1:
+                                stop_idx = scan_k
+                                break
+                        if stop_idx > end_k + 1:
+                            raw = text[tokens[end_k + 1].start : tokens[stop_idx - 1].end]
+                            cand = raw.strip(" .,!?।")
+                            if cand:
+                                what = cand
+                                what_end = tokens[stop_idx - 1].end
+                    end_char = what_end if what_end is not None else tokens[end_k - 1].end
+                    add(_clock_to_match(spec, (tokens[span_s].start, end_char), what=what, kind=kind, now=now))
+                    continue
+        # C2: "<verb> [a/an] (alarm|reminder) to <what> (for|at) <clock>"
+        if prep < sent_end and tokens[prep].low == "to" and kind in ("alarm", "reminder"):
+            for j in range(sent_end - 2, prep + 1, -1):
+                if tokens[j].low not in ("at", "for"):
+                    continue
+                day_s = _day_prefix_back(tokens, j)
+                clock_start = day_s if day_s < j else j + 1
+                hit = _read_clock_time(tokens, clock_start, allow_bare=True)
+                if hit is None or hit[1] > sent_end:
+                    continue
+                spec, end_k = hit
+                if not _is_action_boundary(tokens, end_k, sent_end):
+                    continue
+                task_end_tok = day_s if day_s < j else j
+                what = text[tokens[prep + 1].start : tokens[task_end_tok].start].strip(" ,")
+                if what:
+                    add(
+                        _clock_to_match(
+                            spec,
+                            (tokens[span_s].start, tokens[end_k - 1].end),
+                            what=what,
+                            kind=kind,
+                            now=now,
+                        )
+                    )
+                    break
+
+    # Pattern C3: "<verb> [a/an/my] <clock> (alarm|reminder|timer) [(to|for) <what>]"
+    # Pattern D: Hindi/Hinglish suffix "<clock> [ka/ki/ke/pe/par] (alarm|timer|reminder|अलार्म|टाइमर|रिमाइंडर) ..."
+    for i, tok in enumerate(tokens):
+        kind = _CLOCK_NOUNS.get(tok.low)
+        if kind is None:
+            continue
+        if _is_in_remind_span(claimed, (tok.start, tok.end)):
+            continue
+        _ss, sent_end = _sentence_bounds(tokens, i)
+        # Skip ordinal/status phrases like "when is my 7 am alarm?" (caught by _in_question_clause/status query).
+        noun_end = i + 1
+        has_hi_verb = False
+        while noun_end < sent_end and tokens[noun_end].low in (
+            "लगा",
+            "लगाओ",
+            "लगाना",
+            "लगाइए",
+            "सेट",
+            "कर",
+            "करो",
+            "दो",
+            "देना",
+            "दीजिए",
+            "चाहिए",
+            "laga",
+            "lagao",
+            "lagana",
+            "set",
+            "kar",
+            "karo",
+            "do",
+            "chahiye",
+        ):
+            has_hi_verb = True
+            noun_end += 1
+        # Past-tense statements like "उसने 5 बजे का अलार्म लगा दिया" / "alarm set kiya" must not create an alarm.
+        if has_hi_verb and noun_end < sent_end and tokens[noun_end].low in _HI_PAST_AUX:
+            has_hi_verb = False
+        # Check for an English verb before the clock time
+        target_end = i
+        if target_end > _ss and tokens[target_end - 1].low in (
+            "ka",
+            "ki",
+            "ke",
+            "pe",
+            "par",
+            "का",
+            "की",
+            "के",
+            "पर",
+        ):
+            target_end -= 1
+        # Scan backwards from target_end for a clock time that ends right at target_end
+        matched_d = False
+        for start_k in range(max(_ss, target_end - 8), target_end):
+            hit = _read_clock_time(tokens, start_k, allow_bare=False)
+            if hit is None or hit[1] != target_end:
+                continue
+            spec, _ = hit
+            # Verify creation intent: either Hindi/Hinglish verb after noun, or English verb before clock time.
+            span_s = start_k
+            has_en_verb = False
+            for back in range(max(_ss, start_k - 4), start_k):
+                if tokens[back].low in _TIMER_VERBS:
+                    if all(
+                        tokens[m].low in ("up", "on", "me", "a", "an", "the", "my", "another", "second", "new")
+                        for m in range(back + 1, start_k)
+                    ):
+                        span_s = back
+                        has_en_verb = True
+                        break
+            if not (has_hi_verb or has_en_verb):
+                continue
+            if _asks_second_clock(tokens, start_k, target_end, (_ss, target_end)):
+                add(_TimerMatch(None, None, True, (tokens[span_s].start, tokens[noun_end - 1].end), kind=kind))
+                matched_d = True
+                break
+            what, what_end = _extract_what_from_span(text, tokens, noun_end)
+            end_char = what_end if what_end is not None else tokens[noun_end - 1].end
+            add(_clock_to_match(spec, (tokens[span_s].start, end_char), what=what, kind=kind, now=now))
+            matched_d = True
+            break
+        if matched_d:
+            continue
+
+        # Pattern E: Hindi/Hinglish prefix "(alarm|timer|reminder|अलार्म|टाइमर|रिमाइंडर) laga do <clock> [ka]"
+        if has_hi_verb and noun_end < sent_end:
+            hit = _read_clock_time(tokens, noun_end, allow_bare=False)
+            if hit is not None:
+                spec, end_k = hit
+                if end_k <= sent_end:
+                    if end_k < sent_end and tokens[end_k].low in ("ka", "ki", "ke", "का", "की", "के"):
+                        end_k += 1
+                    add(_clock_to_match(spec, (tok.start, tokens[end_k - 1].end), what=None, kind=kind, now=now))
+
+    # Pattern F: Hindi/Hinglish "[mujhe] <clock> [pe/par/ko] [<what>] [mujhe] (yaad dila...|याद दिला...)"
+    for i in range(n - 1):
+        w = tokens[i].low
+        if not (w in ("याद", "yaad") and tokens[i + 1].low in _YAAD_DILA_REQUEST):
+            continue
+        _ss, sent_end = _sentence_bounds(tokens, i)
+        if i + 2 < sent_end and tokens[i + 2].low in _YAAD_PAST_AUX:
+            continue
+        yaad_end = i + 2
+        while yaad_end < sent_end and tokens[yaad_end].low in (
+            "दो",
+            "देना",
+            "दीजिए",
+            "करो",
+            "करना",
+            "do",
+            "dena",
+            "dijiye",
+        ):
+            yaad_end += 1
+        # Find the clock time before `yaad dila` within the same sentence
+        best_hit: tuple[_ClockSpec, int, int] | None = None
+        for start_k in range(_ss, i):
+            hit = _read_clock_time(tokens, start_k, allow_bare=False)
+            if hit is not None and hit[1] <= i:
+                if best_hit is None or (hit[1] - start_k) > (best_hit[1] - best_hit[2]):
+                    best_hit = (hit[0], hit[1], start_k)
+        if best_hit is None:
+            continue
+        spec, clk_end, start_k = best_hit
+        span_s = start_k - 1 if start_k > _ss and tokens[start_k - 1].low in ("मुझे", "mujhe") else start_k
+        if _is_in_remind_span(claimed, (tokens[span_s].start, tokens[yaad_end - 1].end)):
+            continue
+        raw_task = text[tokens[clk_end - 1].end : tokens[i].start]
+        what = _trim_hi_task(raw_task) or None
+        add(
+            _clock_to_match(
+                spec,
+                (tokens[span_s].start, tokens[yaad_end - 1].end),
+                what=what,
+                kind="reminder",
+                now=now,
+            )
+        )
+
+    return out
+
+
+def _detect_timers(text: str, *, allow_questions: bool = False, now: datetime | None = None) -> list[_TimerMatch]:
     """Return all non-overlapping timer matches in sentence order."""
     if len(text) > MAX_DETECT_CHARS or not _HAS_TIMER_TRIGGER.search(text):
         return []
@@ -1089,9 +2232,53 @@ def _detect_timers(text: str, *, allow_questions: bool = False) -> list[_TimerMa
         if _claim_span(claimed, match.span):
             matches.append(match)
 
-    # `remind me in/after ...` takes precedence over any timer phrase inside its `to <subject>`.
+    # Claim readable-duration reminders BEFORE clock-time detection so nested alarm phrases like
+    # "remind me in 5 minutes to set an alarm for 7 am" keep their countdown duration and label.
     for span_s, dur_s, is_remind, _has_verb in prefix_triggers:
         if not is_remind:
+            continue
+        if (hit := dur_by_start.get(dur_s)) is not None:
+            secs, dur_end, dup = hit
+            if not dup and not _tail_has_unparsed_duration(tokens, dur_end):
+                what_hit = _extract_what_span(text, tokens, dur_end)
+                what, end_char = what_hit if what_hit else (None, tokens[dur_end - 1].end)
+                add(_TimerMatch(secs, what, False, (tokens[span_s].start, end_char)))
+
+    # Readable task-first `remind me to <what> in <duration>` before clock detection too.
+    n_tok = len(tokens)
+    for i in range(n_tok - 4):
+        if tokens[i].low == "remind" and tokens[i + 1].low == "me" and tokens[i + 2].low == "to":
+            if _has_overlap(claimed, (tokens[i].start, tokens[i + 2].end)):
+                continue
+            sent_end = n_tok
+            for j in range(i + 3, n_tok):
+                if tokens[j].low in (".", "!", "?", ";", "।"):
+                    sent_end = j
+                    break
+            for j in range(sent_end - 1, i + 3, -1):
+                if tokens[j].low in _TAIL_SKIP:
+                    continue
+                if (hit := dur_by_end.get(j + 1)) is None:
+                    continue
+                secs, dur_s, dup = hit
+                if dur_s <= i + 3 or tokens[dur_s - 1].low != "in":
+                    continue
+                in_tok = dur_s - 1
+                what = text[tokens[i + 3].start : tokens[in_tok].start].strip(" ,")
+                if not what:
+                    continue
+                if not dup and not _tail_has_unparsed_duration(tokens, j + 1):
+                    add(_TimerMatch(secs, what, False, (tokens[i].start, tokens[j].end)))
+                break
+
+    # Clock-time alarms and reminders (#205): run before unreadable-duration fallbacks so
+    # "set an alarm for 7 am" and "7 बजे का अलार्म लगा दो" resolve cleanly instead of asking for a delay.
+    now_dt = _aware_now(now)
+    matches.extend(_detect_clock_triggers(text, tokens, now=now_dt, allow_questions=allow_questions, claimed=claimed))
+
+    # Unreadable `remind me in/after ...` fallbacks run after clock detection.
+    for span_s, dur_s, is_remind, _has_verb in prefix_triggers:
+        if not is_remind or _has_overlap(claimed, (tokens[span_s].start, tokens[dur_s - 1].end)):
             continue
         if (hit := dur_by_start.get(dur_s)) is not None:
             secs, dur_end, dup = hit
@@ -1114,9 +2301,7 @@ def _detect_timers(text: str, *, allow_questions: bool = False) -> list[_TimerMa
             end_char = what_end if what_end is not None else tokens[max(dur_s - 1, tail_end - 1)].end
             add(_TimerMatch(None, what, True, (tokens[span_s].start, end_char)))
 
-    # `remind me to <what> in <duration>` (task-first, #178/#190): match the trailing `in <duration>`
-    # before suffix triggers can hijack a timer mentioned inside `<what>`.
-    n_tok = len(tokens)
+    # Unreadable task-first `remind me to <what> in <duration>` fallback.
     for i in range(n_tok - 4):
         if tokens[i].low == "remind" and tokens[i + 1].low == "me" and tokens[i + 2].low == "to":
             if _has_overlap(claimed, (tokens[i].start, tokens[i + 2].end)):
@@ -1126,11 +2311,8 @@ def _detect_timers(text: str, *, allow_questions: bool = False) -> list[_TimerMa
                 if tokens[j].low in (".", "!", "?", ";", "।"):
                     sent_end = j
                     break
-            matched_task_first = False
             for j in range(sent_end - 1, i + 3, -1):
                 if tokens[j].low in _TAIL_SKIP:
-                    continue
-                if (hit := dur_by_start.get(j + 1)) is None and (hit := dur_by_end.get(j + 1)) is None:
                     continue
                 if (hit := dur_by_end.get(j + 1)) is None:
                     continue
@@ -1146,10 +2328,7 @@ def _detect_timers(text: str, *, allow_questions: bool = False) -> list[_TimerMa
                     add(_TimerMatch(None, what, True, (tokens[i].start, end_char)))
                 else:
                     add(_TimerMatch(secs, what, False, (tokens[i].start, tokens[j].end)))
-                matched_task_first = True
                 break
-            if matched_task_first:
-                continue
 
     # 1. Suffix triggers next (handles "set a 5 minute timer for pasta").
     for dur_end, span_end in _match_suffix_triggers(tokens, dur_by_start):
@@ -1317,12 +2496,77 @@ def _strip_edge_stopwords(text: str) -> str:
 _COMPOUND_HM = r"(\d{1,3})\s*(?:hours?|hrs?)\s+(?:and\s+)?(\d{1,3})\s*min(?:ute)?s?"
 
 
+def _extract_clock_target(text: str) -> tuple[str | None, tuple[int, int] | None]:
+    """Extract a clock-time selector (e.g. '7 AM', '5:30 PM', '7') from a timer selector phrase only."""
+    tokens = _tokenize(text)
+    if not tokens:
+        return None, None
+    best: tuple[_ClockSpec, int, int] | None = None
+    allowed_after = _TAIL_SKIP | _SELECTOR_AFTER_TAIL
+
+    for i, tok in enumerate(tokens):
+        if tok.low not in _SELECTOR_TIMER_NOUNS:
+            continue
+        ss, sent_end = _sentence_bounds(tokens, i)
+
+        # 1. Clock time immediately before the timer noun (allowing bare hour like "cancel the 7 alarm").
+        target_end = i
+        while target_end > ss and tokens[target_end - 1].low in _SELECTOR_LINKERS:
+            target_end -= 1
+        for start_k in range(max(ss, target_end - 8), target_end):
+            hit = _read_clock_time(tokens, start_k, allow_bare=True)
+            if hit is None:
+                continue
+            spec, end_k = hit
+            if spec.invalid or end_k != target_end:
+                continue
+            if best is None or (end_k - start_k) > (best[1] - best[2]):
+                best = (spec, end_k, start_k)
+        # Also allow a non-bare clock earlier in the modifier ("cancel my 7 am gym alarm").
+        if best is None:
+            for start_k in range(ss, target_end):
+                hit = _read_clock_time(tokens, start_k, allow_bare=False)
+                if hit is None:
+                    continue
+                spec, end_k = hit
+                if spec.invalid or end_k > target_end:
+                    continue
+                if best is None or (end_k - start_k) > (best[1] - best[2]):
+                    best = (spec, end_k, start_k)
+
+        # 2. Clock time immediately after "<noun> (at|for)" (never inside "<noun> to <task>").
+        if best is None and i + 2 < sent_end and tokens[i + 1].low in ("at", "for"):
+            hit = _read_clock_time(tokens, i + 2, allow_bare=True)
+            if hit is not None:
+                spec, end_k = hit
+                if (
+                    not spec.invalid
+                    and end_k <= sent_end
+                    and all(t.low in allowed_after for t in tokens[end_k:sent_end])
+                ):
+                    best = (spec, end_k, i + 2)
+
+    if best is None:
+        return None, None
+    spec, end_k, start_k = best
+    span = (tokens[start_k].start, tokens[end_k - 1].end)
+    if spec.meridiem is not None or spec.explicit_24h:
+        h = _candidate_hours(spec)[0]
+        h12 = h % 12 or 12
+        hm = f"{h12}" if spec.minute == 0 else f"{h12}:{spec.minute:02d}"
+        suffix = "AM" if h < 12 else "PM"
+        return f"{hm} {suffix}", span
+    h12 = spec.hour % 12 or 12
+    hm = f"{h12}" if spec.minute == 0 else f"{h12}:{spec.minute:02d}"
+    return hm, span
+
+
 def _extract_duration(text: str) -> tuple[int | None, str | None, tuple[int, int] | None]:
     """Extract a timer duration (in seconds), optional 'to <what>' label, and matched span from `text`."""
     matches = _detect_timers(text, allow_questions=True)
     if matches:
         tm = matches[0]
-        if not tm.unreadable and tm.seconds is not None:
+        if tm.at_time is None and not tm.unreadable and tm.seconds is not None:
             return tm.seconds, tm.what, tm.span
     # Also allow bare duration right before "wala/wale/ka/ki/ke timer" inside status/cancel questions.
     tokens = _tokenize(text)
@@ -1337,16 +2581,23 @@ def _extract_duration(text: str) -> tuple[int | None, str | None, tuple[int, int
 
 
 def _extract_timer_target(text: str) -> dict:
-    """Extract optional `seconds` and/or `label` filter from a timer status or cancel message."""
+    """Extract optional `seconds`, `at`, and/or `label` filter from a timer status or cancel message."""
     args: dict = {}
-    seconds, what, span = _extract_duration(text)
+    clock_at, clock_span = _extract_clock_target(text)
+    label_source = text
+    if clock_at and clock_span is not None:
+        args["at"] = clock_at
+        # Remove the clock phrase (and any directly preceding `for`/`to`) so it is never treated as a label or duration.
+        prefix = re.sub(r"\s+(?:for|to|at)\s*$", "", text[: clock_span[0]], flags=re.I)
+        label_source = re.sub(r"\s+", " ", f"{prefix} {text[clock_span[1] :]}").strip()
+    seconds, what, span = _extract_duration(label_source)
     if seconds is not None and seconds > 0:
         args["seconds"] = seconds
     if what:
         args["label"] = what
         return args
     # Check "timer for <label>" / "timer to <label>" (when <label> is not a duration)
-    if m := re.search(r"\b(?:timer|alarm)\s+(?:for|to)\s+([^.!?।]{1,50})", text, re.I):
+    if m := re.search(r"\b(?:timer|alarm)\s+(?:for|to)\s+([^.!?।]{1,50})", label_source, re.I):
         cand = m.group(1).strip(" .,!?।")
         if cand and _read_duration(_tokenize(cand), 0) is None:
             cleaned = _strip_edge_stopwords(cand)
@@ -1354,7 +2605,7 @@ def _extract_timer_target(text: str) -> dict:
                 args["label"] = cleaned
                 return args
     # Remove any already-recognized duration phrase (e.g. "half an hour") before inferring a label.
-    label_text = f"{text[: span[0]]} timer {text[span[1] :]}" if span is not None else text
+    label_text = f"{label_source[: span[0]]} timer {label_source[span[1] :]}" if span is not None else label_source
     # Check "<label> timer" (e.g. "cancel my tea timer", "how long left on the pasta timer")
     if m := re.search(
         r"(?:my|the|for|on|cancel|stop|clear|check|pause|hold|resume|continue|extend|add|to|mera|mere|मेरा|मेरे)\s+"
@@ -1433,21 +2684,29 @@ def _timer_change(text: str) -> tuple[str, dict, tuple[int, int] | None] | None:
 
 
 def countdown_reply(text: str) -> str | None:
-    """Only accept a duration alone in response to a timer clarification."""
+    """Accept a duration or clock time alone in response to a timer clarification."""
     value = text.strip().rstrip(" .!?।")
     inner = re.sub(r"^(?:in|after|for)\s+", "", value, flags=re.I)
     inner = re.sub(r"\s+(?:please|pls|from now|baad|mein|बाद|में)$", "", inner, flags=re.I).strip()
     if not inner:
         return None
+    has_hi = any("\u0900" <= ch <= "\u097f" for ch in value)
     tokens = _tokenize(inner)
     hit = _read_duration(tokens, 0)
-    if hit is None or hit[1] != len(tokens) or hit[2]:
-        return None
-    has_hi = any("\u0900" <= ch <= "\u097f" for ch in value)
-    return f"{inner} का टाइमर" if has_hi else f"timer for {inner}"
+    if hit is not None and hit[1] == len(tokens) and not hit[2]:
+        return f"{inner} का टाइमर" if has_hi else f"timer for {inner}"
+    # Also accept a standalone clock-time follow-up ("at 5 pm", "7 am", "17:30", "shaam 5 baje", "सुबह 7 बजे").
+    stripped_at = re.sub(r"^at\s+", "", inner, flags=re.I).strip()
+    clk_tokens = _tokenize(stripped_at)
+    if clk_tokens:
+        had_at = len(stripped_at) != len(inner)
+        clk_hit = _read_clock_time(clk_tokens, 0, allow_bare=had_at)
+        if clk_hit is not None and clk_hit[1] == len(clk_tokens) and not clk_hit[0].invalid:
+            return f"{stripped_at} का अलार्म लगा दो" if has_hi else f"set an alarm for {stripped_at}"
+    return None
 
 
-def detect(text: str, apps: dict[str, str] | None = None, timers: int = 0) -> Detected:
+def detect(text: str, apps: dict[str, str] | None = None, timers: int = 0, *, now: datetime | None = None) -> Detected:
     """The tool calls in one user message, and what to tell the LLM about them. `timers` = how many are running."""
     out = Detected([], [])
     if (
@@ -1458,6 +2717,7 @@ def detect(text: str, apps: dict[str, str] | None = None, timers: int = 0) -> De
         return out
     # Timers first: "start a 25 minute timer" is a timer, not an app called "a 25 minute timer".
     seconds, what = None, None
+    clock_match: _TimerMatch | None = None
     if _CANCEL_TIMER.search(text) or re.search(r"टाइमर (?:बंद|रद्द|कैंसल) कर", text):
         target = _extract_timer_target(text)
         if not target and (_CANCEL_ALL.search(text) or re.search(r"\b(?:timers|alarms)\b", text, re.I)):
@@ -1484,7 +2744,7 @@ def detect(text: str, apps: dict[str, str] | None = None, timers: int = 0) -> De
                 "Tell them briefly.)"
             )
         else:
-            named = {"seconds", "label"} & target.keys()
+            named = {"seconds", "label", "at"} & target.keys()
             if not named and (_CANCEL_ALL.search(text) or re.search(r"\b(?:timers|alarms)\b", text, re.I)):
                 target["all"] = True
             summary = {
@@ -1506,10 +2766,23 @@ def detect(text: str, apps: dict[str, str] | None = None, timers: int = 0) -> De
             if timers
             else "(They asked about a timer, but none is running. Tell them briefly.)"
         )
-    elif timer_matches := _detect_timers(text):
+    elif timer_matches := _detect_timers(text, now=now):
         tm = timer_matches[0]
         out.timer_span = tm.span
-        if tm.unreadable:
+        if tm.already_passed:
+            out.already_passed = True
+            out.timer_kind = tm.kind
+            out.notes.append(
+                "(That time has already passed today. Tell them briefly and ask what other time they want.)"
+            )
+        elif tm.too_long:
+            out.too_long = True
+            out.timer_kind = tm.kind
+            out.notes.append(
+                "(They asked for a reminder or alarm more than 24 hours away; timers go up to 24 hours only. "
+                "Tell them briefly without guessing.)"
+            )
+        elif tm.unreadable:
             out.asks_delay = True
             out.delay_subject = tm.what or ""
             out.notes.append(
@@ -1518,7 +2791,9 @@ def detect(text: str, apps: dict[str, str] | None = None, timers: int = 0) -> De
             )
         else:
             seconds, what = tm.seconds, tm.what
-            if seconds is not None and not what:
+            if tm.at_time is not None:
+                clock_match = tm
+            elif seconds is not None and not what:
                 if m := re.search(r"\b(?:timer|alarm)\s+for\s+([^.!?।]{1,50})", text, re.I):
                     if m.start(1) >= tm.span[1]:
                         cand = m.group(1).strip(" .,!?।")
@@ -1531,11 +2806,34 @@ def detect(text: str, apps: dict[str, str] | None = None, timers: int = 0) -> De
             )
     if seconds is not None:
         if seconds > MAX_TIMER_S:
+            out.too_long = True
             out.notes.append("(They asked for a timer you can't set: up to 24 hours only. Tell them briefly.)")
         elif seconds < 1:
             out.notes.append(
                 "(They asked for a timer under 1 second; timers must be between 1 second and 24 hours. "
                 "Tell them briefly.)"
+            )
+        elif clock_match is not None and clock_match.at_time is not None:
+            at_str = format_clock_time(clock_match.at_time)
+            out.timer_at = clock_match.at_time
+            out.timer_kind = clock_match.kind
+            about = f" to {what}" if what else ""
+            call_args: dict = {"seconds": seconds, "ends_at": clock_match.ends_at, "at": at_str}
+            if what:
+                call_args["label"] = what
+            out.calls.append(
+                Call(
+                    "timer.set",
+                    "read",
+                    f"Set an alarm for {at_str}{about}"
+                    if clock_match.kind == "alarm"
+                    else f"Set a reminder for {at_str}{about}",
+                    call_args,
+                )
+            )
+            out.notes.append(
+                f"(Already done: a reminder is set for {at_str}{about}, and you'll tell them when it's time. "
+                "Mention the time in a few words.)"
             )
         else:
             about = f" to {what}" if what else ""
@@ -1551,7 +2849,13 @@ def detect(text: str, apps: dict[str, str] | None = None, timers: int = 0) -> De
                 f"(Already done: a {label(seconds)} timer{about} is running for them, and you'll tell them when "
                 "it rings. Mention it in a few words.)"
             )
-    if not seconds and not out.asks_delay and re.search(r"\bremind me (?:to|about|at|on|tomorrow)\b", text, re.I):
+    if (
+        not seconds
+        and not out.asks_delay
+        and not out.too_long
+        and not out.already_passed
+        and re.search(r"\bremind me (?:to|about|at|on|tomorrow)\b", text, re.I)
+    ):
         out.asks_delay = True
         out.notes.append(
             "(No reminder was created. You can only set a countdown of up to 24 hours while the app runs. "
