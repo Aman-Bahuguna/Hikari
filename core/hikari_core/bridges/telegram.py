@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
 
 import httpx
@@ -19,6 +21,8 @@ log = logging.getLogger("hikari.bridge.telegram")
 
 API_URL = "https://api.telegram.org"
 POLL_TIMEOUT_S = 30
+TYPING_INTERVAL_S = 4.0  # Telegram clears the typing indicator after ~5 s
+TYPING_TIMEOUT_S = 3.0  # bound each sendChatAction independently of the 45 s poll client timeout
 
 
 @dataclass(repr=False)
@@ -79,6 +83,30 @@ class TelegramChannel:
         except httpx.HTTPError as e:
             log.debug("typing failed: %s", self._redact(e))
 
+    async def _keep_typing(self, chat: str) -> None:
+        loop = asyncio.get_running_loop()
+        while True:
+            started = loop.time()
+            try:
+                await asyncio.wait_for(self.typing(chat), timeout=TYPING_TIMEOUT_S)
+            except TimeoutError:
+                log.debug("typing timed out after %.1f s", TYPING_TIMEOUT_S)
+            except Exception as e:  # noqa: BLE001 — typing is best effort and must not interrupt replies
+                log.debug("typing failed: %s", self._redact(e))
+            delay = max(0.0, TYPING_INTERVAL_S - (loop.time() - started))
+            await asyncio.sleep(delay)
+
+    @asynccontextmanager
+    async def _typing_while(self, chat: str) -> AsyncIterator[None]:
+        task = asyncio.create_task(self._keep_typing(chat))
+        try:
+            await asyncio.sleep(0)  # start the first typing request without waiting for its response
+            yield
+        finally:
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
+
     async def download_file(self, file_id: str) -> bytes:
         info = await self._call("getFile", json={"file_id": file_id})
         r = await self.http.get(f"{self.cfg.api_url}/file/bot{self.cfg.token}/{info['file_path']}")
@@ -108,17 +136,17 @@ class TelegramChannel:
         text = msg.get("text")
         voice = msg.get("voice") or msg.get("audio")
         if text is not None:
-            await self.typing(chat)
-            await self.relay.handle(self, chat, text=text)
+            async with self._typing_while(chat):
+                await self.relay.handle(self, chat, text=text)
         elif voice:
-            await self.typing(chat)
-            try:
-                data = await self.download_file(voice["file_id"])
-            except (httpx.HTTPError, KeyError) as e:
-                log.warning("couldn't download a voice note: %s", self._redact(e))
-                await self.send_text(chat, "(I couldn't download that voice note. Try again?)")
-                return
-            await self.relay.handle(self, chat, voice=data)
+            async with self._typing_while(chat):
+                try:
+                    data = await self.download_file(voice["file_id"])
+                except (httpx.HTTPError, KeyError) as e:
+                    log.warning("couldn't download a voice note: %s", self._redact(e))
+                    await self.send_text(chat, "(I couldn't download that voice note. Try again?)")
+                    return
+                await self.relay.handle(self, chat, voice=data)
         else:
             await self.send_text(chat, "(I can only read text and voice notes here.)")
 

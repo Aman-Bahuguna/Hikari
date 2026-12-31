@@ -19,9 +19,10 @@ import pytest
 import uvicorn
 from websockets.exceptions import ConnectionClosedError
 
+import hikari_core.bridges.telegram as telegram_mod
 from hikari_core.bridges.__main__ import build, load_env_file, parse_args
 from hikari_core.bridges.commands import HELP, load_packs, parse_command
-from hikari_core.bridges.core_client import CoreClient
+from hikari_core.bridges.core_client import CoreClient, CoreError, Reply
 from hikari_core.bridges.relay import Relay, Seen, parse_allowlist, short_date, split_message
 from hikari_core.bridges.telegram import TelegramChannel, TelegramConfig
 from hikari_core.bridges.voice import VoiceUnavailable, decode_voice, encode_voice, ffmpeg_path
@@ -483,6 +484,272 @@ async def test_telegram_errors_never_log_the_token(caplog):
 def test_telegram_config_fails_closed():
     with pytest.raises(ValueError, match="HIKARI_TELEGRAM_ALLOW"):
         TelegramConfig(token="t")
+
+
+class SlowFakeCore:
+    """Lightweight fake core returning a canned Reply (or raising CoreError) once `release` is set."""
+
+    def __init__(self, reply_text: str = "Ready!", error: CoreError | None = None) -> None:
+        self.reply_text = reply_text
+        self.error = error
+        self.release = asyncio.Event()
+
+    async def ask_text(self, text: str) -> Reply:
+        await self.release.wait()
+        if self.error is not None:
+            raise self.error
+        return Reply(text=self.reply_text)
+
+
+def telegram_with_core(api: FakeAPI, fake_core: SlowFakeCore, http: httpx.AsyncClient | None = None) -> TelegramChannel:
+    relay = Relay(fake_core, decode=fake_decode, encode=fake_encode)  # type: ignore[arg-type]
+    return TelegramChannel(
+        TelegramConfig(token=TG_TOKEN, allow=frozenset({TG_OWNER})),
+        relay,
+        http=http or api.client(),
+    )
+
+
+async def test_telegram_keeps_typing_while_core_thinks_and_stops_after_reply(monkeypatch):
+    monkeypatch.setattr(telegram_mod, "TYPING_INTERVAL_S", 0.02)
+    fake_core = SlowFakeCore(reply_text="All done!")
+    updates = tg_updates(tg_message(TG_OWNER, text="slow question"))
+    typing_calls = 0
+
+    def handler(request: httpx.Request):
+        nonlocal typing_calls
+        if request.url.path.endswith("/sendChatAction"):
+            assert not api.json_bodies("/sendMessage")
+            typing_calls += 1
+            if typing_calls >= 3:
+                fake_core.release.set()
+            return None
+        return updates(request)
+
+    api = FakeAPI(handler)
+    ch = telegram_with_core(api, fake_core)
+    before_tasks = set(asyncio.all_tasks())
+    async with ch.http:
+        assert await asyncio.wait_for(ch.poll_once(timeout=0), timeout=5) == 1
+
+    assert api.json_bodies("/sendMessage") == [{"chat_id": TG_OWNER, "text": "All done!"}]
+    typing_bodies = api.json_bodies("/sendChatAction")
+    assert len(typing_bodies) >= 3
+    assert all(body == {"chat_id": TG_OWNER, "action": "typing"} for body in typing_bodies)
+
+    count_after = len(typing_bodies)
+    await asyncio.sleep(telegram_mod.TYPING_INTERVAL_S * 5)
+    assert len(api.json_bodies("/sendChatAction")) == count_after
+    assert set(asyncio.all_tasks()) == before_tasks
+
+
+async def test_telegram_typing_stops_after_core_error(monkeypatch):
+    monkeypatch.setattr(telegram_mod, "TYPING_INTERVAL_S", 0.02)
+    fake_core = SlowFakeCore(error=CoreError("core down"))
+    updates = tg_updates(tg_message(TG_OWNER, text="hello?"))
+    typing_calls = 0
+
+    def handler(request: httpx.Request):
+        nonlocal typing_calls
+        if request.url.path.endswith("/sendChatAction"):
+            typing_calls += 1
+            if typing_calls >= 2:
+                fake_core.release.set()
+            return None
+        return updates(request)
+
+    api = FakeAPI(handler)
+    ch = telegram_with_core(api, fake_core)
+    before_tasks = set(asyncio.all_tasks())
+    async with ch.http:
+        assert await asyncio.wait_for(ch.poll_once(timeout=0), timeout=5) == 1
+
+    sent = api.json_bodies("/sendMessage")
+    assert len(sent) == 1 and "pnpm core" in sent[0]["text"]
+    count_after = len(api.json_bodies("/sendChatAction"))
+    assert count_after >= 2
+
+    await asyncio.sleep(telegram_mod.TYPING_INTERVAL_S * 5)
+    assert len(api.json_bodies("/sendChatAction")) == count_after
+    assert set(asyncio.all_tasks()) == before_tasks
+
+
+@pytest.mark.parametrize(
+    "typing_response",
+    [
+        "http_500",
+        "invalid_json",
+    ],
+)
+async def test_telegram_failed_typing_does_not_affect_reply(monkeypatch, caplog, typing_response):
+    monkeypatch.setattr(telegram_mod, "TYPING_INTERVAL_S", 0.02)
+    fake_core = SlowFakeCore(reply_text="Still here!")
+    updates = tg_updates(tg_message(TG_OWNER, text="ping"))
+    typing_calls = 0
+
+    def handler(request: httpx.Request):
+        nonlocal typing_calls
+        if request.url.path.endswith("/sendChatAction"):
+            typing_calls += 1
+            if typing_calls >= 2:
+                fake_core.release.set()
+            if typing_response == "http_500":
+                return httpx.Response(500, json={"ok": False, "description": f"boom {request.url}"})
+            return httpx.Response(200, headers={"content-type": "application/json"}, content=b"{not json")
+        return updates(request)
+
+    api = FakeAPI(handler)
+    ch = telegram_with_core(api, fake_core)
+    before_tasks = set(asyncio.all_tasks())
+    with caplog.at_level(logging.DEBUG, "hikari.bridge.telegram"):
+        async with ch.http:
+            assert await asyncio.wait_for(ch.poll_once(timeout=0), timeout=5) == 1
+
+    assert api.json_bodies("/sendMessage") == [{"chat_id": TG_OWNER, "text": "Still here!"}]
+    count_after = len(api.json_bodies("/sendChatAction"))
+    assert count_after >= 2
+    assert "typing failed" in caplog.text
+    assert TG_TOKEN not in caplog.text
+    if typing_response == "http_500":
+        assert "<token>" in caplog.text
+
+    await asyncio.sleep(telegram_mod.TYPING_INTERVAL_S * 5)
+    assert len(api.json_bodies("/sendChatAction")) == count_after
+    assert set(asyncio.all_tasks()) == before_tasks
+
+
+async def test_telegram_slow_typing_does_not_block_reply():
+    fake_core = SlowFakeCore(reply_text="Instant!")
+    fake_core.release.set()
+    typing_started = asyncio.Event()
+    never_finish = asyncio.Event()
+    updates = tg_updates(tg_message(TG_OWNER, text="hi"))
+    api = FakeAPI(updates)
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/sendChatAction"):
+            api.requests.append(request)
+            typing_started.set()
+            await never_finish.wait()
+        return api(request)
+
+    ch = telegram_with_core(api, fake_core, http=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    before_tasks = set(asyncio.all_tasks())
+    async with ch.http:
+        assert await asyncio.wait_for(ch.poll_once(timeout=0), timeout=5) == 1
+
+    assert typing_started.is_set()
+    assert api.json_bodies("/sendMessage") == [{"chat_id": TG_OWNER, "text": "Instant!"}]
+    assert set(asyncio.all_tasks()) == before_tasks
+
+
+async def test_telegram_stalled_typing_times_out_and_recovers(monkeypatch):
+    monkeypatch.setattr(telegram_mod, "TYPING_INTERVAL_S", 0.06)
+    monkeypatch.setattr(telegram_mod, "TYPING_TIMEOUT_S", 0.02)
+    fake_core = SlowFakeCore(reply_text="Recovered!")
+    updates = tg_updates(tg_message(TG_OWNER, text="still typing?"))
+    api = FakeAPI(updates)
+    never_finish = asyncio.Event()
+    first_cancelled = asyncio.Event()
+    typing_attempts = 0
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal typing_attempts
+        if request.url.path.endswith("/sendChatAction"):
+            typing_attempts += 1
+            if typing_attempts == 1:
+                api.requests.append(request)
+                try:
+                    await never_finish.wait()
+                except asyncio.CancelledError:
+                    first_cancelled.set()
+                    raise
+            response = api(request)
+            fake_core.release.set()
+            return response
+        return api(request)
+
+    ch = telegram_with_core(api, fake_core, http=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    before_tasks = set(asyncio.all_tasks())
+    async with ch.http:
+        assert await asyncio.wait_for(ch.poll_once(timeout=0), timeout=5) == 1
+
+    assert first_cancelled.is_set()
+    assert typing_attempts >= 2
+    assert api.json_bodies("/sendMessage") == [{"chat_id": TG_OWNER, "text": "Recovered!"}]
+    assert set(asyncio.all_tasks()) == before_tasks
+
+
+async def test_telegram_voice_download_keeps_typing_and_stops_on_error(monkeypatch):
+    monkeypatch.setattr(telegram_mod, "TYPING_INTERVAL_S", 0.02)
+    fake_core = SlowFakeCore()
+    release_download = asyncio.Event()
+    updates = tg_updates(tg_message(TG_OWNER, voice={"file_id": "F1"}))
+    api = FakeAPI(updates)
+    typing_calls = 0
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal typing_calls
+        if request.url.path.endswith("/sendChatAction"):
+            typing_calls += 1
+            if typing_calls >= 2:
+                release_download.set()
+            return api(request)
+        if request.url.path.endswith("/getFile"):
+            api.requests.append(request)
+            await release_download.wait()
+            return httpx.Response(500, json={"ok": False, "description": "file gone"})
+        return api(request)
+
+    ch = telegram_with_core(api, fake_core, http=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    before_tasks = set(asyncio.all_tasks())
+    async with ch.http:
+        assert await asyncio.wait_for(ch.poll_once(timeout=0), timeout=5) == 1
+
+    assert api.json_bodies("/sendMessage") == [
+        {"chat_id": TG_OWNER, "text": "(I couldn't download that voice note. Try again?)"}
+    ]
+    count_after = len(api.json_bodies("/sendChatAction"))
+    assert count_after >= 2
+
+    await asyncio.sleep(telegram_mod.TYPING_INTERVAL_S * 5)
+    assert len(api.json_bodies("/sendChatAction")) == count_after
+    assert set(asyncio.all_tasks()) == before_tasks
+
+
+async def test_telegram_cancellation_cleans_up_typing_task(monkeypatch):
+    monkeypatch.setattr(telegram_mod, "TYPING_INTERVAL_S", 0.02)
+    fake_core = SlowFakeCore()  # never released
+    enough_typing = asyncio.Event()
+    updates = tg_updates(tg_message(TG_OWNER, text="wait forever"))
+    typing_calls = 0
+
+    def handler(request: httpx.Request):
+        nonlocal typing_calls
+        if request.url.path.endswith("/sendChatAction"):
+            typing_calls += 1
+            if typing_calls >= 2:
+                enough_typing.set()
+            return None
+        return updates(request)
+
+    api = FakeAPI(handler)
+    ch = telegram_with_core(api, fake_core)
+    before_tasks = set(asyncio.all_tasks())
+    async with ch.http:
+        run_task = asyncio.create_task(ch.run())
+        await asyncio.wait_for(enough_typing.wait(), timeout=5)
+        run_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await run_task
+
+    count_after = len(api.json_bodies("/sendChatAction"))
+    assert count_after >= 2
+    assert not api.json_bodies("/sendMessage")
+
+    await asyncio.sleep(telegram_mod.TYPING_INTERVAL_S * 5)
+    assert len(api.json_bodies("/sendChatAction")) == count_after
+    assert set(asyncio.all_tasks()) == before_tasks
 
 
 # ---------- shared ----------
