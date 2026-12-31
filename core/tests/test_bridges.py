@@ -519,7 +519,6 @@ async def test_telegram_keeps_typing_while_core_thinks_and_stops_after_reply(mon
     def handler(request: httpx.Request):
         nonlocal typing_calls
         if request.url.path.endswith("/sendChatAction"):
-            assert not api.json_bodies("/sendMessage")
             typing_calls += 1
             if typing_calls >= 3:
                 fake_core.release.set()
@@ -533,6 +532,8 @@ async def test_telegram_keeps_typing_while_core_thinks_and_stops_after_reply(mon
         assert await asyncio.wait_for(ch.poll_once(timeout=0), timeout=5) == 1
 
     assert api.json_bodies("/sendMessage") == [{"chat_id": TG_OWNER, "text": "All done!"}]
+    first_reply = next(i for i, request in enumerate(api.requests) if request.url.path.endswith("/sendMessage"))
+    assert all(not request.url.path.endswith("/sendChatAction") for request in api.requests[first_reply + 1 :])
     typing_bodies = api.json_bodies("/sendChatAction")
     assert len(typing_bodies) >= 3
     assert all(body == {"chat_id": TG_OWNER, "action": "typing"} for body in typing_bodies)
@@ -717,6 +718,43 @@ async def test_telegram_voice_download_keeps_typing_and_stops_on_error(monkeypat
     assert set(asyncio.all_tasks()) == before_tasks
 
 
+async def test_telegram_stops_typing_before_slow_voice_encoding(monkeypatch):
+    monkeypatch.setattr(telegram_mod, "TYPING_INTERVAL_S", 0.01)
+    fake_core = SlowFakeCore(reply_text="Here you go!")
+    fake_core.release.set()
+
+    async def ask_text(text: str) -> Reply:
+        return Reply(text="Here you go!", pcm=[b"pcm"], sample_rate=24000)
+
+    fake_core.ask_text = ask_text
+    encode_started = asyncio.Event()
+    finish_encode = asyncio.Event()
+
+    async def slow_encode(pcm: bytes, rate: int) -> bytes:
+        assert pcm == b"pcm" and rate == 24000
+        encode_started.set()
+        await finish_encode.wait()
+        return b"OGG-REPLY"
+
+    relay = Relay(fake_core, decode=fake_decode, encode=slow_encode, voice_replies="always")  # type: ignore[arg-type]
+    api = FakeAPI(tg_updates(tg_message(TG_OWNER, text="say it")))
+    ch = TelegramChannel(TelegramConfig(token=TG_TOKEN, allow=frozenset({TG_OWNER})), relay, http=api.client())
+    before_tasks = set(asyncio.all_tasks())
+
+    async with ch.http:
+        poll_task = asyncio.create_task(ch.poll_once(timeout=0))
+        await asyncio.wait_for(encode_started.wait(), timeout=5)
+        await asyncio.sleep(telegram_mod.TYPING_INTERVAL_S * 3)
+        finish_encode.set()
+        assert await asyncio.wait_for(poll_task, timeout=5) == 1
+
+    first_reply = next(i for i, request in enumerate(api.requests) if request.url.path.endswith("/sendMessage"))
+    assert all(not request.url.path.endswith("/sendChatAction") for request in api.requests[first_reply + 1 :])
+    assert api.json_bodies("/sendMessage") == [{"chat_id": TG_OWNER, "text": "Here you go!"}]
+    assert len([request for request in api.requests if request.url.path.endswith("/sendVoice")]) == 1
+    assert set(asyncio.all_tasks()) == before_tasks
+
+
 async def test_telegram_cancellation_cleans_up_typing_task(monkeypatch):
     monkeypatch.setattr(telegram_mod, "TYPING_INTERVAL_S", 0.02)
     fake_core = SlowFakeCore()  # never released
@@ -750,6 +788,37 @@ async def test_telegram_cancellation_cleans_up_typing_task(monkeypatch):
     await asyncio.sleep(telegram_mod.TYPING_INTERVAL_S * 5)
     assert len(api.json_bodies("/sendChatAction")) == count_after
     assert set(asyncio.all_tasks()) == before_tasks
+
+
+async def test_telegram_cancellation_while_typing_context_exits_propagates():
+    api = FakeAPI(tg_updates(tg_message(TG_OWNER, text="finish")))
+    typing_started = asyncio.Event()
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/sendChatAction"):
+            api.requests.append(request)
+            typing_started.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                run_task.cancel()
+                raise
+        return api(request)
+
+    class ImmediateRelay:
+        async def handle(self, channel, chat, *, text=None, voice=None):
+            return None
+
+    ch = TelegramChannel(
+        TelegramConfig(token=TG_TOKEN, allow=frozenset({TG_OWNER})),
+        ImmediateRelay(),  # type: ignore[arg-type]
+        http=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+    )
+    async with ch.http:
+        run_task = asyncio.create_task(ch.run())
+        await asyncio.wait_for(typing_started.wait(), timeout=5)
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(run_task, timeout=5)
 
 
 # ---------- shared ----------

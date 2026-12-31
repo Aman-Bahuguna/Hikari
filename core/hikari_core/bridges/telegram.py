@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager, suppress
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 
 import httpx
@@ -50,6 +50,7 @@ class TelegramChannel:
         self.relay = relay
         self.http = http or httpx.AsyncClient(timeout=POLL_TIMEOUT_S + 15)
         self.offset: int | None = None
+        self._typing_task: asyncio.Task[None] | None = None
 
     def _url(self, method: str) -> str:
         return f"{self.cfg.api_url}/bot{self.cfg.token}/{method}"
@@ -72,10 +73,22 @@ class TelegramChannel:
     # ---------- sending ----------
 
     async def send_text(self, chat: str, text: str) -> None:
+        await self._stop_typing()
         await self._call("sendMessage", json={"chat_id": chat, "text": text})
 
     async def send_voice(self, chat: str, ogg: bytes) -> None:
+        await self._stop_typing()
         await self._call("sendVoice", data={"chat_id": chat}, files={"voice": ("hikari.ogg", ogg, "audio/ogg")})
+
+    async def _stop_typing(self) -> None:
+        task = self._typing_task
+        if task is None:
+            return
+        self._typing_task = None
+        if task is asyncio.current_task():
+            return
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
 
     async def typing(self, chat: str) -> None:
         try:
@@ -98,14 +111,13 @@ class TelegramChannel:
 
     @asynccontextmanager
     async def _typing_while(self, chat: str) -> AsyncIterator[None]:
-        task = asyncio.create_task(self._keep_typing(chat))
+        if self._typing_task is None or self._typing_task.done():
+            self._typing_task = asyncio.create_task(self._keep_typing(chat))
         try:
             await asyncio.sleep(0)  # start the first typing request without waiting for its response
             yield
         finally:
-            task.cancel()
-            with suppress(asyncio.CancelledError):
-                await task
+            await self._stop_typing()
 
     async def download_file(self, file_id: str) -> bytes:
         info = await self._call("getFile", json={"file_id": file_id})
