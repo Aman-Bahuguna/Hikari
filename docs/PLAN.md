@@ -62,10 +62,11 @@ for this checklist**. Do not interpret passing unit tests as physical-device ver
   `cd apps/desktop/src-tauri && cargo test parking_tests` where Rust dependencies
   and the host toolchain are available. Record the exact result in the PR.
 - **Not covered by unit tests:** real drag smoothness, whether a dragged window stays
-  on every monitor, saved position across app relaunch, distinct head-pat motions,
-  real 3D/Live2D gaze settling, hardware click-through, and audible interruption
-  within 500 ms. Startup currently uses `park()`; restart-position persistence
-  must be checked independently, not inferred from the parking tests.
+  on every monitor, end-to-end persistence across a real app relaunch, distinct
+  head-pat motions, real 3D/Live2D gaze settling, hardware click-through, and
+  audible interruption within 500 ms. Position serialization, logical coordinate
+  restoration and work-area clamping have automated native tests; actual relaunch
+  behavior remains pending physical macOS QA.
 
 ### Real-Mac run sheet — all observations pending
 
