@@ -71,7 +71,7 @@ _EN_UNITS = {
     "min": "minutes",
     "secs": "seconds",
 }
-_EN_UNIT = re.compile(r"(\d)\s?(" + "|".join(sorted(_EN_UNITS, key=len, reverse=True)) + r")\b", re.IGNORECASE)
+_EN_UNIT = re.compile(rf"({_NUM})\s?(" + "|".join(sorted(_EN_UNITS, key=len, reverse=True)) + r")\b", re.IGNORECASE)
 _EN_FRACTIONS = {"1/2": "half", "1/4": "a quarter", "3/4": "three quarters", "1/3": "a third", "2/3": "two thirds"}
 _FRACTION = re.compile(r"(?<![\d/])([123])/([234])(?![\d/])")
 _CLOCK = re.compile(r"(?<![\d:])([01]?\d|2[0-3]):([0-5]\d)(?![\d:])")
@@ -92,6 +92,12 @@ def _en_clock(m: re.Match) -> str:
     return f"{int(h)} {'oh ' + mm[1] if mm[0] == '0' else mm}"
 
 
+def _en_unit(m: re.Match) -> str:
+    amount, word = m.group(1), _EN_UNITS[m.group(2).lower()]
+    # dropping the final "s"
+    return f"{amount} {word[:-1] if amount == '1' else word}"
+
+
 def _en(text: str) -> str:
     text = _EN_MONEY.sub(_en_money, text)
     text = _PHONE.sub(lambda m: _digits_one_by_one(m, "plus"), text)
@@ -100,7 +106,7 @@ def _en(text: str) -> str:
     text = re.sub(r"\b([01]?\d|2[0-3]):00(?=\s?(?:[ap]\.?m\b))", r"\1", text, flags=re.IGNORECASE)
     text = _CLOCK.sub(_en_clock, text)
     text = _FRACTION.sub(lambda m: _EN_FRACTIONS.get(m.group(0), m.group(0)), text)
-    text = _EN_UNIT.sub(lambda m: f"{m.group(1)} {_EN_UNITS[m.group(2).lower()]}", text)
+    text = _EN_UNIT.sub(_en_unit, text)
     return _HASH_NUM.sub(r"number \1", text)
 
 
