@@ -1693,7 +1693,8 @@ def test_clock_time_review_fixes(tmp_path, monkeypatch):
         def send(msg: str) -> list[dict]:
             frames: list[dict] = []
             ws.send_json(env("text.in", {"text": msg}))
-            until(ws, lambda f: f["type"] == "tts.end", frames)
+            # The last answer may still be wrapping up when this arrives; its "barge_in" end isn't this one's.
+            until(ws, lambda f: f["type"] == "tts.end" and f["payload"].get("reason") != "barge_in", frames)
             return frames
 
         send("set an alarm for 5 pm")
