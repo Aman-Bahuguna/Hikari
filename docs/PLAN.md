@@ -53,16 +53,25 @@ for this checklist**. Do not interpret passing unit tests as physical-device ver
   and click reaction only on visible pixels; cursor-to-gaze normalization and -1..1 clamping;
   transparent-area click-through including 60 ms leave hysteresis; and PTT barge-in
   stopping playback/clearing mouth state before mic start and notifying the core.
-- `apps/desktop/src-tauri/src/stage.rs`: `parked_origin` arithmetic in logical
-  coordinates, including a small display and an offset external monitor; not physical-to-logical conversion or native window positioning.
+- `apps/desktop/src-tauri/src/stage.rs`: `parked_origin` and saved-position
+  clamping arithmetic in logical coordinates, including a small display and an
+  offset external monitor. The native stage persists moved-window coordinates
+  in the app config directory once a drag has settled and restores them on
+  launch, preferring the monitor that showed most of her and clamping stale
+  coordinates to a connected work area. Automated native tests cover position
+  serialization, the file write, monitor choice and clamping arithmetic only;
+  coordinate conversion, native positioning and end-to-end relaunch restoration
+  are not covered by those tests.
 - Run `pnpm -F desktop test`, `pnpm -F desktop typecheck`, and
   `cd apps/desktop/src-tauri && cargo test parking_tests` where Rust dependencies
   and the host toolchain are available. Record the exact result in the PR.
 - **Not covered by unit tests:** real drag smoothness, whether a dragged window stays
-  on every monitor, saved position across app relaunch, distinct head-pat motions,
-  real 3D/Live2D gaze settling, hardware click-through, and audible interruption
-  within 500 ms. Startup currently uses `park()`; restart-position persistence
-  must be checked independently, not inferred from the parking tests.
+  on every monitor, end-to-end persistence across a real app relaunch, distinct
+  head-pat motions, real 3D/Live2D gaze settling, hardware click-through, and
+  audible interruption within 500 ms. Automated native tests cover saved-position
+  serialization, the file write, monitor choice and clamping arithmetic only;
+  coordinate conversion, native positioning and actual relaunch behavior remain
+  untested and pending physical macOS QA.
 
 ### Real-Mac run sheet — all observations pending
 
