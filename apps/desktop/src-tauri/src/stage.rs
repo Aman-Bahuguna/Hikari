@@ -188,10 +188,26 @@ fn save_position<R: Runtime>(app: &AppHandle<R>, window: &WebviewWindow<R>) {
     let (Ok(path), Ok(position), Ok(scale)) = (
         stage_position_file(app), window.outer_position(), window.scale_factor(),
     ) else { return };
-    let saved = SavedStagePosition { x: position.x as f64 / scale, y: position.y as f64 / scale };
-    let Some(parent) = path.parent() else { return };
-    if std::fs::create_dir_all(parent).is_err() { return; }
-    if let Ok(json) = serde_json::to_vec(&saved) { let _ = std::fs::write(path, json); }
+    let saved = SavedStagePosition {
+        x: position.x as f64 / scale,
+        y: position.y as f64 / scale,
+    };
+    let Some(parent) = path.parent() else {
+        return;
+    };
+    if std::fs::create_dir_all(parent).is_err() {
+        return;
+    }
+    // Replace atomically so an interrupted write cannot destroy the last position.
+    let tmp = path.with_extension("json.tmp");
+    if let Ok(json) = serde_json::to_vec(&saved) {
+        if std::fs::write(&tmp, json).is_ok() {
+            if let Err(error) = std::fs::rename(&tmp, &path) {
+                log::warn!("could not replace saved stage position: {error}");
+                let _ = std::fs::remove_file(tmp);
+            }
+        }
+    }
 }
 
 /// Park the stage bottom-right of the primary display, above the Dock.
