@@ -53,8 +53,11 @@ for this checklist**. Do not interpret passing unit tests as physical-device ver
   and click reaction only on visible pixels; cursor-to-gaze normalization and -1..1 clamping;
   transparent-area click-through including 60 ms leave hysteresis; and PTT barge-in
   stopping playback/clearing mouth state before mic start and notifying the core.
-- `apps/desktop/src-tauri/src/stage.rs`: `parked_origin` arithmetic in logical
-  coordinates, including a small display and an offset external monitor; not physical-to-logical conversion or native window positioning.
+- `apps/desktop/src-tauri/src/stage.rs`: `parked_origin` and saved-position
+  clamping arithmetic in logical coordinates, including a small display and an
+  offset external monitor. The native stage persists moved-window coordinates
+  in the app config directory and restores them on launch, preferring the
+  original monitor and clamping stale coordinates to a connected work area.
 - Run `pnpm -F desktop test`, `pnpm -F desktop typecheck`, and
   `cd apps/desktop/src-tauri && cargo test parking_tests` where Rust dependencies
   and the host toolchain are available. Record the exact result in the PR.
