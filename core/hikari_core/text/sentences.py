@@ -20,7 +20,9 @@ MAX_CHARS = 220  # very long sentences are cut at a comma/space so TTS starts so
 # at a comma/dash after FIRST_SOFT_MIN chars, or at a word break once it passes FIRST_MAX_CHARS with no punctuation.
 FIRST_SOFT_MIN = 10
 FIRST_MAX_CHARS = 48
-_SOFT = re.compile(r"[,;:]\s+|\s?[—–]\s?| - ")
+# A dash is a soft boundary in prose, but not in a range like "₹500–600": a digit after the dash (across a
+# space) means the dash belongs to the range, so the whole thing must reach the normaliser as one sentence.
+_SOFT = re.compile(r"[,;:]\s+|\s?[—–](?!\s?\d)| - (?!\s?\d)")
 
 
 class SentenceSplitter:
