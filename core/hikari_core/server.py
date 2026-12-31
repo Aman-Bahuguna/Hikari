@@ -19,6 +19,7 @@ import uuid
 from collections.abc import Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
+from datetime import datetime
 from pathlib import Path
 
 import numpy as np
@@ -142,6 +143,7 @@ class RunningTimer:
     ends_at: float  # wall-clock epoch seconds (time.time()) so timers survive a core restart
     task: asyncio.Task | None = None
     paused_remaining: float | None = None  # set only while paused; no task is scheduled then
+    at: str = ""  # formatted wall-clock time (e.g. "5 PM") for time-of-day alarms/reminders
 
     def remaining(self, now: float) -> float:
         return self.ends_at - now if self.paused_remaining is None else self.paused_remaining
@@ -735,11 +737,17 @@ class Hub:
         task.add_done_callback(self._tool_tasks.discard)
         return task
 
+    @staticmethod
+    def _now() -> datetime:
+        """Current timezone-aware local clock (monkeypatched in tests)."""
+        return datetime.now().astimezone()
+
     async def tool_calls(self, text: str, requester: Client | None, turn_id: str | None, lang: str) -> Detected:
         """Tool calls in what the user said (tools.detect): ask the app, run what needs no asking, and return notes
         so her reply describes what's happening."""
         if self.recording is not None:
             return Detected([], [])
+        now_dt = self._now()
         subject = None
         if requester and requester.role == "ui":
             previous, requester.pending_delay = requester.pending_delay, None
@@ -748,7 +756,7 @@ class Hub:
                     subject = previous[2]
                     text = duration
         apps = await asyncio.to_thread(installed_apps) if needs_app_lookup(text) else {}
-        found = detect(text, apps, timers=len(self._timers))
+        found = detect(text, apps, timers=len(self._timers), now=now_dt)
         result = None
         for call in found.calls:
             if subject and call.tool == "timer.set":
@@ -789,7 +797,7 @@ class Hub:
                     seq=self._confirm_seq, deadline=time.monotonic() + self.CONFIRM_WAIT_S
                 )
                 self._spawn(self._after_confirm(call, requester, turn_id))
-        found.reply = answer(text, lang, found, result)
+        found.reply = answer(text, lang, found, result, now=now_dt)
         if found.asks_delay and requester and requester.role == "ui":
             delay_label = found.delay_subject if found.delay_subject is not None else " ".join(text.split())[:100]
             requester.pending_delay = self.character.id, time.monotonic() + 90, delay_label
@@ -803,6 +811,7 @@ class Hub:
             "endsAt": timer.ends_at,
             "remainingSeconds": max(0, int(round(timer.remaining(now)))),
             "paused": timer.paused_remaining is not None,
+            **({"at": timer.at} if timer.at else {}),
         }
 
     def _match_timers(self, seconds: int | None, target_label: str | None) -> list[RunningTimer]:
@@ -875,7 +884,7 @@ class Hub:
             if call.args.get("all")
             else self._match_timers(call.args.get("seconds"), call.args.get("label"))
         )
-        now = time.time()
+        now = self._now().timestamp()
         summaries = [self._timer_summary_dict(t, now) for t in matches]
         if not matches:
             return {"changed": 0, "notFound": True, "remaining": len(self._timers), "action": action}
@@ -915,14 +924,16 @@ class Hub:
                 delay = timer.paused_remaining or 0.0
                 timer.paused_remaining = None
                 timer.ends_at = now + delay
-                timer.task = self._spawn(self._ring(timer.id, timer.seconds, timer.label, delay, requester))
+                timer.task = self._spawn(
+                    self._ring(timer.id, timer.seconds, timer.label, delay, requester, at_time=timer.at)
+                )
             elif timer.paused_remaining is not None:
                 timer.paused_remaining += add
                 timer.ends_at = now + timer.paused_remaining
             else:
                 timer.ends_at += add
                 timer.task = self._spawn(
-                    self._ring(timer.id, timer.seconds, timer.label, timer.ends_at - now, requester)
+                    self._ring(timer.id, timer.seconds, timer.label, timer.ends_at - now, requester, at_time=timer.at)
                 )
         self._save_timers()
         return {
@@ -945,6 +956,7 @@ class Hub:
                     "seconds": t.seconds,
                     "ends_at": t.ends_at,
                     **({"paused_remaining": t.paused_remaining} if t.paused_remaining is not None else {}),
+                    **({"at": t.at} if t.at else {}),
                 }
                 for t in self._timers.values()
             ] + list(self._missed_timers)
@@ -966,7 +978,7 @@ class Hub:
         if not isinstance(raw, list):
             log.warning("ignoring malformed saved timers: expected a JSON list")
             return
-        now = time.time()
+        now = self._now().timestamp()
         missed: list[dict] = []
         for idx, entry in enumerate(raw):
             if not isinstance(entry, dict):
@@ -994,6 +1006,7 @@ class Hub:
                 continue
             timer_id = str(entry.get("id") or f"c-{uuid.uuid4().hex[:10]}")
             subject = str(entry.get("label") or "")
+            at_time = str(entry.get("at") or "")
             remaining = ends_at - now
             if paused is not None:
                 self._timers[timer_id] = RunningTimer(
@@ -1002,14 +1015,18 @@ class Hub:
                     seconds=seconds,
                     ends_at=now + paused,
                     paused_remaining=paused,
+                    at=at_time,
                 )
                 continue
             if remaining <= 0:
-                missed.append({"id": timer_id, "label": subject, "seconds": seconds, "ends_at": ends_at})
+                missed_entry = {"id": timer_id, "label": subject, "seconds": seconds, "ends_at": ends_at}
+                if at_time:
+                    missed_entry["at"] = at_time
+                missed.append(missed_entry)
                 continue
-            task = self._spawn(self._ring(timer_id, seconds, subject, remaining, None))
+            task = self._spawn(self._ring(timer_id, seconds, subject, remaining, None, at_time=at_time))
             self._timers[timer_id] = RunningTimer(
-                id=timer_id, label=subject, seconds=seconds, ends_at=ends_at, task=task
+                id=timer_id, label=subject, seconds=seconds, ends_at=ends_at, task=task, at=at_time
             )
         self._missed_timers.extend(missed)
         self._save_timers()
@@ -1100,22 +1117,35 @@ class Hub:
                 case "timer.set":
                     seconds = int(call.args["seconds"])
                     subject = str(call.args.get("label") or "")
-                    ends_at = time.time() + seconds
-                    task = self._spawn(self._ring(call.call_id, seconds, subject, float(seconds), requester))
+                    at_time = str(call.args.get("at") or "")
+                    raw_ends = call.args.get("ends_at")
+                    now_ts = self._now().timestamp()
+                    if (
+                        isinstance(raw_ends, (int, float))
+                        and not isinstance(raw_ends, bool)
+                        and math.isfinite(raw_ends)
+                    ):
+                        ends_at = float(raw_ends)
+                        delay_s = max(0.0, ends_at - now_ts)
+                    else:
+                        ends_at = now_ts + seconds
+                        delay_s = float(seconds)
+                    task = self._spawn(self._ring(call.call_id, seconds, subject, delay_s, requester, at_time=at_time))
                     self._timers[call.call_id] = RunningTimer(
-                        id=call.call_id, label=subject, seconds=seconds, ends_at=ends_at, task=task
+                        id=call.call_id, label=subject, seconds=seconds, ends_at=ends_at, task=task, at=at_time
                     )
                     self._save_timers()
                     result = {
                         "timerId": call.call_id,
                         "seconds": seconds,
                         **({"label": subject} if subject else {}),
+                        **({"at": at_time} if at_time else {}),
                         "endsAt": ends_at,
                     }
                 case "timer.pause" | "timer.resume" | "timer.extend":
                     result = self._change_timer(call, requester)
                 case "timer.status":
-                    now = time.time()
+                    now = self._now().timestamp()
                     matched = self._match_timers(call.args.get("seconds"), call.args.get("label"))
                     result = {
                         "timers": [self._timer_summary_dict(t, now) for t in matched],
@@ -1123,7 +1153,7 @@ class Hub:
                         "matched": len(matched),
                     }
                 case "timer.cancel":
-                    now = time.time()
+                    now = self._now().timestamp()
                     if not self._timers:
                         result = {"cancelled": 0, "remaining": 0}
                     elif call.args.get("all"):
@@ -1169,7 +1199,16 @@ class Hub:
         await self.broadcast("tool.result", {"callId": call.call_id, "ok": True, "result": result}, requester, turn_id)
         return result
 
-    async def _ring(self, timer_id: str, seconds: int, subject: str, delay_s: float, requester: Client | None) -> None:
+    async def _ring(
+        self,
+        timer_id: str,
+        seconds: int,
+        subject: str,
+        delay_s: float,
+        requester: Client | None,
+        *,
+        at_time: str = "",
+    ) -> None:
         """A timer went off: she tells the user herself, in a turn of her own (after any reply in progress)."""
         await asyncio.sleep(max(0.0, delay_s))
         waited = 0.0
@@ -1183,7 +1222,18 @@ class Hub:
         self._save_timers()
         about = f" to {subject}" if subject else ""
         lang = self.cfg.language if self.cfg.language != "auto" else self.heard_language
-        message = "समय पूरा हो गया।" if lang in {"hi", "hinglish"} else "Time’s up!"
+        if at_time:
+            message = f"{at_time} हो गए।" if lang in {"hi", "hinglish"} else f"It’s {at_time}!"
+            turn_text = (
+                f"(Your {at_time} reminder{about} just went off: it's the time they asked for. "
+                "Tell them now, in a sentence or two, in character.)"
+            )
+        else:
+            message = "समय पूरा हो गया।" if lang in {"hi", "hinglish"} else "Time’s up!"
+            turn_text = (
+                f"(Your {label(seconds)} timer{about} just went off: the time they asked for is up. "
+                "Tell them now, in a sentence or two, in character.)"
+            )
         if subject:
             message += " " + subject
         log.info("timer %s rang", timer_id)
@@ -1191,8 +1241,7 @@ class Hub:
         await self.start_turn(
             still_here,
             "text",
-            text=f"(Your {label(seconds)} timer{about} just went off: the time they asked for is up. "
-            "Tell them now, in a sentence or two, in character.)",
+            text=turn_text,
             own=True,
             announcement=message,
         )
