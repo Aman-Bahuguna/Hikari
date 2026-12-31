@@ -7,7 +7,7 @@
 //! coordinates; the frontend hit-tests against the avatar's alpha / hit areas and
 //! calls `set_click_through` only when the answer flips.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -149,19 +149,48 @@ fn stage_position_file<R: Runtime>(app: &AppHandle<R>) -> Result<PathBuf, String
         .map_err(|error| error.to_string())
 }
 
-fn clamped_origin(
+/// A rectangle in global logical points: a monitor's work area, or the stage itself.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Area {
     x: f64,
     y: f64,
-    ax: f64,
-    ay: f64,
-    aw: f64,
-    ah: f64,
-    ww: f64,
-    wh: f64,
-) -> (f64, f64) {
-    let max_x = (ax + aw - ww).max(ax);
-    let max_y = (ay + ah - wh).max(ay);
-    (x.clamp(ax, max_x), y.clamp(ay, max_y))
+    w: f64,
+    h: f64,
+}
+
+impl Area {
+    fn of(monitor: &tauri::Monitor) -> Self {
+        let scale = monitor.scale_factor();
+        let area = monitor.work_area();
+        Self {
+            x: area.position.x as f64 / scale,
+            y: area.position.y as f64 / scale,
+            w: area.size.width as f64 / scale,
+            h: area.size.height as f64 / scale,
+        }
+    }
+
+    fn overlap(&self, other: &Self) -> f64 {
+        let w = (self.x + self.w).min(other.x + other.w) - self.x.max(other.x);
+        let h = (self.y + self.h).min(other.y + other.h) - self.y.max(other.y);
+        w.max(0.0) * h.max(0.0)
+    }
+}
+
+/// The work area that shows most of the stage. The top-left corner alone would pick the wrong monitor (or none)
+/// when she was dragged a little over an edge or under the menu bar.
+fn best_area(stage: Area, areas: &[Area]) -> Option<Area> {
+    areas
+        .iter()
+        .copied()
+        .filter(|area| area.overlap(&stage) > 0.0)
+        .max_by(|a, b| a.overlap(&stage).total_cmp(&b.overlap(&stage)))
+}
+
+fn clamped_origin(stage: Area, area: Area) -> (f64, f64) {
+    let max_x = (area.x + area.w - stage.w).max(area.x);
+    let max_y = (area.y + area.h - stage.h).max(area.y);
+    (stage.x.clamp(area.x, max_x), stage.y.clamp(area.y, max_y))
 }
 
 /// Restore the saved logical position on its original monitor where possible.
@@ -178,39 +207,28 @@ fn restore_position<R: Runtime>(app: &AppHandle<R>, window: &WebviewWindow<R>) -
     if !saved.x.is_finite() || !saved.y.is_finite() {
         return false;
     }
-    let Ok(monitors) = window.available_monitors() else {
+    let (Ok(monitors), Ok(size), Ok(scale)) = (
+        window.available_monitors(),
+        window.outer_size(),
+        window.scale_factor(),
+    ) else {
         return false;
     };
-    let monitor = monitors
-        .iter()
-        .find(|monitor| {
-            let scale = monitor.scale_factor();
-            let area = monitor.work_area();
-            let x = area.position.x as f64 / scale;
-            let y = area.position.y as f64 / scale;
-            let width = area.size.width as f64 / scale;
-            let height = area.size.height as f64 / scale;
-            saved.x >= x && saved.x < x + width && saved.y >= y && saved.y < y + height
-        })
-        .cloned()
-        .or_else(|| window.primary_monitor().ok().flatten());
-    let Some(monitor) = monitor else {
+    let size = size.to_logical::<f64>(scale);
+    let stage = Area {
+        x: saved.x,
+        y: saved.y,
+        w: size.width,
+        h: size.height,
+    };
+    let areas: Vec<Area> = monitors.iter().map(Area::of).collect();
+    let Some(area) = best_area(stage, &areas).or_else(|| {
+        let primary = window.primary_monitor().ok().flatten();
+        primary.as_ref().map(Area::of)
+    }) else {
         return false;
     };
-    let scale = monitor.scale_factor();
-    let area = monitor.work_area();
-    let ax = area.position.x as f64 / scale;
-    let ay = area.position.y as f64 / scale;
-    let aw = area.size.width as f64 / scale;
-    let ah = area.size.height as f64 / scale;
-    let Ok(size) = window.outer_size() else {
-        return false;
-    };
-    let Ok(window_scale) = window.scale_factor() else {
-        return false;
-    };
-    let size = size.to_logical::<f64>(window_scale);
-    let (x, y) = clamped_origin(saved.x, saved.y, ax, ay, aw, ah, size.width, size.height);
+    let (x, y) = clamped_origin(stage, area);
     window
         .set_position(tauri::LogicalPosition::new(x, y))
         .is_ok()
@@ -228,22 +246,40 @@ fn save_position<R: Runtime>(app: &AppHandle<R>, window: &WebviewWindow<R>) {
         x: position.x as f64 / scale,
         y: position.y as f64 / scale,
     };
-    let Some(parent) = path.parent() else {
-        return;
-    };
-    if std::fs::create_dir_all(parent).is_err() {
-        return;
+    if let Err(error) = write_position(&path, saved) {
+        log::warn!("could not save the stage position: {error}");
     }
-    // Replace atomically so an interrupted write cannot destroy the last position.
+}
+
+/// Replaces the file atomically, so an interrupted write cannot destroy the last position.
+fn write_position(path: &Path, saved: SavedStagePosition) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
     let tmp = path.with_extension("json.tmp");
-    if let Ok(json) = serde_json::to_vec(&saved) {
-        if std::fs::write(&tmp, json).is_ok() {
-            if let Err(error) = std::fs::rename(&tmp, &path) {
-                log::warn!("could not replace saved stage position: {error}");
-                let _ = std::fs::remove_file(tmp);
-            }
+    std::fs::write(&tmp, serde_json::to_vec(&saved)?)?;
+    std::fs::rename(&tmp, path).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
+}
+
+/// A drag sends a move event for every frame. Wait until the stage has been still for a moment, then write once,
+/// away from the main thread, so saving never makes a drag stutter.
+fn save_position_when_still<R: Runtime>(app: AppHandle<R>, window: WebviewWindow<R>) {
+    const STILL: Duration = Duration::from_millis(300);
+    let (moved, moves) = std::sync::mpsc::channel::<()>();
+    let stage = window.clone();
+    window.on_window_event(move |event| {
+        if matches!(event, tauri::WindowEvent::Moved(_)) {
+            let _ = moved.send(());
         }
-    }
+    });
+    std::thread::spawn(move || {
+        while moves.recv().is_ok() {
+            while moves.recv_timeout(STILL).is_ok() {}
+            save_position(&app, &stage);
+        }
+    });
 }
 
 /// Park the stage bottom-right of the primary display, above the Dock.
@@ -281,13 +317,7 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
         park(&window)?;
     }
 
-    let position_app = app.clone();
-    let position_window = window.clone();
-    window.on_window_event(move |event| {
-        if matches!(event, tauri::WindowEvent::Moved(_)) {
-            save_position(&position_app, &position_window);
-        }
-    });
+    save_position_when_still(app.clone(), window.clone());
 
     #[cfg(target_os = "macos")]
     macos_float(&window)?;
@@ -410,7 +440,9 @@ fn spawn_cursor_poll<R: Runtime>(window: WebviewWindow<R>, state: Arc<StageState
 
 #[cfg(test)]
 mod parking_tests {
-    use super::{SavedStagePosition, clamped_origin, parked_origin};
+    use super::{
+        Area, SavedStagePosition, best_area, clamped_origin, parked_origin, write_position,
+    };
 
     #[test]
     fn fits_stage_at_bottom_right_inside_work_area() {
@@ -432,16 +464,62 @@ mod parking_tests {
         assert_eq!(decoded.y, position.y);
     }
 
+    fn area(x: f64, y: f64, w: f64, h: f64) -> Area {
+        Area { x, y, w, h }
+    }
+
     #[test]
     fn restores_saved_position_without_letting_stage_leave_work_area() {
         assert_eq!(
-            clamped_origin(900.0, -50.0, 100.0, 40.0, 1200.0, 800.0, 360.0, 450.0),
+            clamped_origin(
+                area(900.0, -50.0, 360.0, 450.0),
+                area(100.0, 40.0, 1200.0, 800.0)
+            ),
             (900.0, 40.0)
         );
         assert_eq!(
-            clamped_origin(5000.0, 5000.0, -1200.0, 20.0, 900.0, 700.0, 400.0, 500.0),
+            clamped_origin(
+                area(5000.0, 5000.0, 400.0, 500.0),
+                area(-1200.0, 20.0, 900.0, 700.0)
+            ),
             (-700.0, 220.0)
         );
+    }
+
+    #[test]
+    fn restores_on_the_monitor_that_showed_most_of_the_stage() {
+        let main = area(0.0, 25.0, 1440.0, 800.0);
+        let left = area(-1920.0, 0.0, 1920.0, 1080.0);
+        let areas = [main, left];
+        // Slightly under the menu bar, and a little over an edge: still the monitor she was on.
+        assert_eq!(
+            best_area(area(500.0, 5.0, 360.0, 450.0), &areas),
+            Some(main)
+        );
+        assert_eq!(
+            best_area(area(-60.0, 100.0, 360.0, 450.0), &areas),
+            Some(main)
+        );
+        assert_eq!(
+            best_area(area(-2000.0, 100.0, 360.0, 450.0), &areas),
+            Some(left)
+        );
+        // That monitor is gone: the caller falls back to the primary one.
+        assert_eq!(best_area(area(-1000.0, 100.0, 360.0, 450.0), &[main]), None);
+    }
+
+    #[test]
+    fn saving_creates_the_folder_and_replaces_the_last_position() {
+        let dir = std::env::temp_dir().join(format!("hikari-stage-{}", std::process::id()));
+        let path = dir.join("config").join("stage-position.json");
+        for x in [12.5, -340.0] {
+            write_position(&path, SavedStagePosition { x, y: 8.0 }).unwrap();
+            let raw = std::fs::read_to_string(&path).unwrap();
+            let saved: SavedStagePosition = serde_json::from_str(&raw).unwrap();
+            assert_eq!((saved.x, saved.y), (x, 8.0));
+        }
+        assert!(!path.with_extension("json.tmp").exists());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

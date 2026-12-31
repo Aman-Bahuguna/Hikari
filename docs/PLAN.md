@@ -56,11 +56,12 @@ for this checklist**. Do not interpret passing unit tests as physical-device ver
 - `apps/desktop/src-tauri/src/stage.rs`: `parked_origin` and saved-position
   clamping arithmetic in logical coordinates, including a small display and an
   offset external monitor. The native stage persists moved-window coordinates
-  in the app config directory and restores them on launch, preferring the
-  original monitor and clamping stale coordinates to a connected work area.
-  Automated native tests cover position serialization and clamping arithmetic
-  only; coordinate conversion, monitor selection, native positioning and
-  end-to-end relaunch restoration are not covered by those tests.
+  in the app config directory once a drag has settled and restores them on
+  launch, preferring the monitor that showed most of her and clamping stale
+  coordinates to a connected work area. Automated native tests cover position
+  serialization, the file write, monitor choice and clamping arithmetic only;
+  coordinate conversion, native positioning and end-to-end relaunch restoration
+  are not covered by those tests.
 - Run `pnpm -F desktop test`, `pnpm -F desktop typecheck`, and
   `cd apps/desktop/src-tauri && cargo test parking_tests` where Rust dependencies
   and the host toolchain are available. Record the exact result in the PR.
@@ -68,8 +69,8 @@ for this checklist**. Do not interpret passing unit tests as physical-device ver
   on every monitor, end-to-end persistence across a real app relaunch, distinct
   head-pat motions, real 3D/Live2D gaze settling, hardware click-through, and
   audible interruption within 500 ms. Automated native tests cover saved-position
-  serialization and work-area clamping arithmetic only; coordinate conversion,
-  monitor selection, native positioning and actual relaunch behavior remain
+  serialization, the file write, monitor choice and clamping arithmetic only;
+  coordinate conversion, native positioning and actual relaunch behavior remain
   untested and pending physical macOS QA.
 
 ### Real-Mac run sheet — all observations pending
