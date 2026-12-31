@@ -61,15 +61,21 @@ Any questions before I start?
 
 ### 📋 Pull Request Checklist
 
-Before submitting your PR, ensure:
+**Before opening the PR:**
 
 - [ ] Tests written/updated for the changes
-- [ ] All CI checks pass (`pnpm check:protocol`, `lint`, `typecheck`, `test`)
+- [ ] Local checks pass (see [Check it before you push](#check-it-before-you-push): `pnpm check:protocol`, `pnpm -F desktop lint --max-warnings 0`, `pnpm -F desktop typecheck`, `pnpm -F desktop test`, `cargo fmt --check --manifest-path apps/desktop/src-tauri/Cargo.toml`, `cargo clippy --all-targets --manifest-path apps/desktop/src-tauri/Cargo.toml -- -D warnings`)
 - [ ] Documentation updated (README, docs/, or inline comments)
 - [ ] Commit messages follow conventional format: `type(scope): description`
 - [ ] PR description explains what changed, why, and how tested
 - [ ] No breaking changes without prior discussion
-- [ ] Labels applied (WOCS, level, area)
+
+**After opening the PR:**
+
+- [ ] Confirm all CI checks pass on the pull request
+- [ ] Confirm GitHub Actions applied the `area:` labels based on the files changed
+
+For eligible WOCS pull requests, **maintainers and mentors** add the `wocs` label and exactly one level label (`level 1`, `level 2`, or `level 3`) before merging.
 
 ### ✍️ Commit Message Format
 

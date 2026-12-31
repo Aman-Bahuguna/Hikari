@@ -39,13 +39,15 @@ She stands beside your windows, talks with you in English, हिंदी and H
 | **Rust** | 1.100+ | Tauri native backend |
 | **uv** | Latest | Python environment |
 
-Install Node.js and Rust:
+Install Node.js, Rust, pnpm, and uv. On a fresh Mac without [Homebrew](https://brew.sh), install Homebrew first or install Node.js 24 from [nodejs.org](https://nodejs.org/) (or use `n`, `fnm`, or `nvm`):
 ```bash
-# Install Node.js 24
-brew install node@24  # or use n, fnm, or nvm
+# Install Node.js 24 (Homebrew marks node@24 as keg-only, so add it to PATH)
+brew install node@24
+export PATH="$(brew --prefix node@24)/bin:$PATH"  # add to ~/.zshrc to persist
 
 # Install Rust via rustup
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+source "$HOME/.cargo/env"
 rustup default stable
 rustup update 1.100
 
@@ -54,6 +56,7 @@ npm install -g pnpm@12
 
 # Install uv
 curl -LsSf https://astral.sh/uv/install.sh | sh
+source "$HOME/.local/bin/env"  # or restart your shell before running pnpm build
 ```
 
 ## Quick start
