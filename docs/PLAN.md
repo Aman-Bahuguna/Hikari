@@ -58,15 +58,19 @@ for this checklist**. Do not interpret passing unit tests as physical-device ver
   offset external monitor. The native stage persists moved-window coordinates
   in the app config directory and restores them on launch, preferring the
   original monitor and clamping stale coordinates to a connected work area.
+  Automated native tests cover position serialization and clamping arithmetic
+  only; coordinate conversion, monitor selection, native positioning and
+  end-to-end relaunch restoration are not covered by those tests.
 - Run `pnpm -F desktop test`, `pnpm -F desktop typecheck`, and
   `cd apps/desktop/src-tauri && cargo test parking_tests` where Rust dependencies
   and the host toolchain are available. Record the exact result in the PR.
 - **Not covered by unit tests:** real drag smoothness, whether a dragged window stays
   on every monitor, end-to-end persistence across a real app relaunch, distinct
   head-pat motions, real 3D/Live2D gaze settling, hardware click-through, and
-  audible interruption within 500 ms. Position serialization, logical coordinate
-  restoration and work-area clamping have automated native tests; actual relaunch
-  behavior remains pending physical macOS QA.
+  audible interruption within 500 ms. Automated native tests cover saved-position
+  serialization and work-area clamping arithmetic only; coordinate conversion,
+  monitor selection, native positioning and actual relaunch behavior remain
+  untested and pending physical macOS QA.
 
 ### Real-Mac run sheet — all observations pending
 
