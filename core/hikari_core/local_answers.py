@@ -47,10 +47,17 @@ def standalone(text: str) -> str:
 
 
 def _describe_timer(t: dict, *, hindi: bool, hinglish: bool) -> str:
-    dur = label(t["seconds"])
+    at = t.get("at") or ""
     name = t.get("label") or ""
     paused = " (रुका हुआ)" if hindi else " (ruka hua)" if hinglish else " (paused)"
     suffix = paused if t.get("paused") else ""
+    if at:
+        if hindi:
+            return (f"{at} का रिमाइंडर ({name})" if name else f"{at} का रिमाइंडर") + suffix
+        if hinglish:
+            return (f"{at} ka reminder ({name})" if name else f"{at} ka reminder") + suffix
+        return (f"{at} reminder for {name}" if name else f"{at} reminder") + suffix
+    dur = label(t["seconds"])
     if hindi:
         return (f"{dur} टाइमर ({name})" if name else f"{dur} टाइमर") + suffix
     return (f"{dur} timer for {name}" if name else f"{dur} timer") + suffix
@@ -230,6 +237,12 @@ def answer(
                 f"Timer shuru ho gaya. {dur} baad yaad dilaungi.",
             )
         return None
+    if found.already_passed and not found.multi_note:
+        return say(
+            "That time has already passed today. What time would you like instead?",
+            "वह समय आज बीत चुका है। किसी दूसरे समय के लिए लगाऊँ?",
+            "Woh time aaj beet chuka hai. Kis dusre time ke liye lagaun?",
+        )
     if found.too_long and not found.multi_note:
         return say(
             "Timers go up to 24 hours, so I can't set one that far ahead.",

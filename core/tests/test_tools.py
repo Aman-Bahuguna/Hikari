@@ -1573,11 +1573,10 @@ def test_hub_clock_time_reminder_survives_restart(tmp_path, monkeypatch, assert_
     db_path = tmp_path / "memory.sqlite3"
     timers_file = tmp_path / "timers.json"
     tz = timezone(timedelta(hours=5, minutes=30))
-    start_dt = datetime(2026, 12, 30, 16, 59, 58, tzinfo=tz)
-    t0 = time.monotonic()
+    clock = [datetime(2026, 12, 30, 16, 59, 58, tzinfo=tz)]
 
     def fake_now():
-        return start_dt + timedelta(seconds=time.monotonic() - t0)
+        return clock[0]
 
     monkeypatch.setattr(server.Hub, "_now", staticmethod(fake_now))
 
@@ -1604,6 +1603,8 @@ def test_hub_clock_time_reminder_survives_restart(tmp_path, monkeypatch, assert_
     assert "I'll remind you at 5 PM to call Mom." in said1
     assert_valid(frames1)
 
+    # Step clock right past 5 PM before the second app restores timers (no setup race).
+    clock[0] = datetime(2026, 12, 30, 17, 0, 5, tzinfo=tz)
     app2 = make_app()
     frames2: list[dict] = []
     with TestClient(app2) as client, client.websocket_connect("/ws") as ws:
@@ -1615,3 +1616,109 @@ def test_hub_clock_time_reminder_survives_restart(tmp_path, monkeypatch, assert_
     assert "5 PM" in said2 and "call Mom" in said2
     assert not app2.state.hub._timers
     assert_valid(frames2)
+
+
+def test_clock_time_review_fixes(tmp_path, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+    import hikari_core.server as server
+    from hikari_core.local_answers import answer
+    from hikari_core.server import create_app
+    from hikari_core.tools import local_timezone
+
+    tz = timezone(timedelta(hours=5, minutes=30))
+    now = datetime(2026, 12, 30, 6, 0, tzinfo=tz)
+
+    # Past-tense Hindi/Hinglish must NOT create a reminder.
+    for past in (
+        "usne mujhe 5 baje yaad dilaya",
+        "उसने मुझे 5 बजे याद दिलाया",
+        "usne mujhe 5 baje yaad dila diya",
+        "उसने मुझे 5 बजे याद दिला दिया",
+        "5 minute baad usne yaad dilaya",
+    ):
+        assert detect(past, APPS, now=now).calls == [], past
+
+    # "today" time already passed is distinct from >24h too_long.
+    d_past = detect("set an alarm for 5 am today", APPS, now=now)
+    assert not d_past.calls and d_past.already_passed and not d_past.too_long
+    reply_past = answer("set an alarm for 5 am today", "en", d_past, now=now)
+    assert reply_past is not None and "already passed" in reply_past.lower()
+
+    # Independent action after task-first clock reminder runs both.
+    for phrase in (
+        "remind me to call Mom at 5 pm and open Safari",
+        "set a reminder to call Mom at 5 pm and open Safari",
+    ):
+        d = detect(phrase, APPS, now=now)
+        assert [(c.tool, c.args.get("at") or c.args.get("app")) for c in d.calls] == [
+            ("timer.set", "5 PM"),
+            ("open_app", "Safari"),
+        ], phrase
+
+    # Nested alarm phrase inside a countdown reminder keeps the countdown and label.
+    for phrase in (
+        "remind me in 5 minutes to set an alarm for 7 am",
+        "remind me to set an alarm for 7 am in 5 minutes",
+    ):
+        d = detect(phrase, APPS, now=now)
+        assert len(d.calls) == 1 and d.calls[0].tool == "timer.set", phrase
+        assert d.calls[0].args["seconds"] == 300 and "at" not in d.calls[0].args, phrase
+        assert d.calls[0].args.get("label") == "set an alarm for 7 am", phrase
+
+    # Rule-aware local timezone from TZ preserves DST rules when tzdata is available.
+    monkeypatch.setenv("TZ", "America/New_York")
+    try:
+        ny = ZoneInfo("America/New_York")
+    except ZoneInfoNotFoundError:
+        ny = None
+    if ny is not None:
+        got_tz = local_timezone()
+        assert getattr(got_tz, "key", None) == "America/New_York"
+
+    # Address clock-time alarms by saved time, and refresh `at` on extend/resume.
+    clock = [datetime(2026, 12, 30, 15, 0, tzinfo=tz)]
+    monkeypatch.setattr(server.Hub, "_now", staticmethod(lambda: clock[0]))
+    db_path = tmp_path / "review.sqlite3"
+    app = create_app(
+        Config(engines="auto", memory=True, memory_db=str(db_path)),
+        engines=Engines(stt=MockSTT(), llm=Recorder(), tts=MockTTS()),
+        warmup=False,
+    )
+    with TestClient(app) as client, client.websocket_connect("/ws") as ws:
+        ws.send_json(env("hello", {"role": "ui", "protocolVersion": PROTOCOL_VERSION}))
+        ws.receive_json()
+
+        def send(msg: str) -> list[dict]:
+            frames: list[dict] = []
+            ws.send_json(env("text.in", {"text": msg}))
+            until(ws, lambda f: f["type"] == "tts.end", frames)
+            return frames
+
+        send("set an alarm for 5 pm")
+        f_status = send("is my 5 pm alarm set?")
+        res_status = next(f["payload"]["result"] for f in f_status if f["type"] == "tool.result")
+        assert res_status["matched"] == 1 and res_status["timers"][0]["at"] == "5 PM"
+
+        f_ext = send("add 10 minutes to my 5 pm alarm")
+        res_ext = next(f["payload"]["result"] for f in f_ext if f["type"] == "tool.result")
+        assert res_ext["changed"] == 1 and res_ext["timers"][0]["at"] == "5:10 PM"
+
+        f_pause = send("pause my 5:10 pm alarm")
+        res_pause = next(f["payload"]["result"] for f in f_pause if f["type"] == "tool.result")
+        assert res_pause["changed"] == 1 and res_pause["timers"][0]["at"] == "5:10 PM"
+
+        clock[0] = datetime(2026, 12, 30, 15, 15, tzinfo=tz)
+        f_resume = send("resume my 5:10 pm alarm")
+        res_resume = next(f["payload"]["result"] for f in f_resume if f["type"] == "tool.result")
+        assert res_resume["changed"] == 1 and res_resume["timers"][0]["at"] == "5:25 PM"
+
+        f_cancel = send("cancel my 5:25 pm alarm")
+        res_cancel = next(f["payload"]["result"] for f in f_cancel if f["type"] == "tool.result")
+        assert res_cancel["cancelled"] == 1
+
+    # Missed clock-time reminder note uses saved `at`, not raw duration.
+    hub = app.state.hub
+    assert "5 PM reminder (call Mom)" in hub._timer_desc({"seconds": 7200, "at": "5 PM", "label": "call Mom"})
+    assert "2-hour timer" in hub._timer_desc({"seconds": 7200})

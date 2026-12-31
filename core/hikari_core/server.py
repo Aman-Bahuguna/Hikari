@@ -46,9 +46,11 @@ from .tools import (
     Detected,
     countdown_reply,
     detect,
+    format_clock_time,
     format_remaining,
     installed_apps,
     label,
+    local_timezone,
     needs_app_lookup,
     open_app,
 )
@@ -740,7 +742,7 @@ class Hub:
     @staticmethod
     def _now() -> datetime:
         """Current timezone-aware local clock (monkeypatched in tests)."""
-        return datetime.now().astimezone()
+        return datetime.now(local_timezone())
 
     async def tool_calls(self, text: str, requester: Client | None, turn_id: str | None, lang: str) -> Detected:
         """Tool calls in what the user said (tools.detect): ask the app, run what needs no asking, and return notes
@@ -814,10 +816,25 @@ class Hub:
             **({"at": timer.at} if timer.at else {}),
         }
 
-    def _match_timers(self, seconds: int | None, target_label: str | None) -> list[RunningTimer]:
+    @staticmethod
+    def _timer_desc(t: dict) -> str:
+        base = f"{t['at']} reminder" if t.get("at") else f"{label(t['seconds'])} timer"
+        return f"{base} ({t['label']})" if t.get("label") else base
+
+    def _match_timers(
+        self, seconds: int | None, target_label: str | None, target_at: str | None = None
+    ) -> list[RunningTimer]:
         timers = list(self._timers.values())
         if seconds is not None:
             timers = [t for t in timers if t.seconds == seconds]
+        if target_at:
+            want = target_at.upper().strip()
+            if want.endswith((" AM", " PM")):
+                timers = [t for t in timers if t.at and t.at.upper().strip() == want]
+            else:
+                timers = [
+                    t for t in timers if t.at and t.at.upper().strip().removesuffix(" AM").removesuffix(" PM") == want
+                ]
         if target_label:
             needle = target_label.lower().strip()
             timers = [t for t in timers if needle in t.label.lower()]
@@ -830,9 +847,7 @@ class Hub:
         if not timers:
             return "(No running timer matched what they asked about. Tell them briefly.)"
         desc = ", ".join(
-            f"{label(t['seconds'])} timer"
-            + (f" ({t['label']})" if t.get("label") else "")
-            + f": {format_remaining(t['remainingSeconds'])} left"
+            f"{self._timer_desc(t)}: {format_remaining(t['remainingSeconds'])} left"
             + (" (paused)" if t.get("paused") else "")
             for t in timers
         )
@@ -840,10 +855,7 @@ class Hub:
 
     def _timer_cancel_note(self, result: dict) -> str:
         if result.get("ambiguous"):
-            opts = ", ".join(
-                f"{label(t['seconds'])} timer" + (f" ({t['label']})" if t.get("label") else "")
-                for t in result.get("matches") or []
-            )
+            opts = ", ".join(self._timer_desc(t) for t in result.get("matches") or [])
             return f"(More than one timer matched: {opts}. Nothing was cancelled; ask which one they mean.)"
         if result.get("notFound"):
             return "(No running timer matched what they asked to cancel. Nothing was cancelled; tell them briefly.)"
@@ -855,10 +867,7 @@ class Hub:
         action = result.get("action", "change")
         if result.get("ambiguous"):
             opts = ", ".join(
-                f"{label(t['seconds'])} timer"
-                + (f" ({t['label']})" if t.get("label") else "")
-                + (" (paused)" if t.get("paused") else "")
-                for t in result.get("matches") or []
+                f"{self._timer_desc(t)}" + (" (paused)" if t.get("paused") else "") for t in result.get("matches") or []
             )
             return f"(More than one timer matched: {opts}. Nothing was changed; ask which one they mean.)"
         if result.get("notFound"):
@@ -882,9 +891,11 @@ class Hub:
         matches = (
             list(self._timers.values())
             if call.args.get("all")
-            else self._match_timers(call.args.get("seconds"), call.args.get("label"))
+            else self._match_timers(call.args.get("seconds"), call.args.get("label"), call.args.get("at"))
         )
-        now = self._now().timestamp()
+        now_dt = self._now()
+        now = now_dt.timestamp()
+        tz = now_dt.tzinfo
         summaries = [self._timer_summary_dict(t, now) for t in matches]
         if not matches:
             return {"changed": 0, "notFound": True, "remaining": len(self._timers), "action": action}
@@ -924,14 +935,20 @@ class Hub:
                 delay = timer.paused_remaining or 0.0
                 timer.paused_remaining = None
                 timer.ends_at = now + delay
+                if timer.at:
+                    timer.at = format_clock_time(datetime.fromtimestamp(timer.ends_at, tz))
                 timer.task = self._spawn(
                     self._ring(timer.id, timer.seconds, timer.label, delay, requester, at_time=timer.at)
                 )
             elif timer.paused_remaining is not None:
                 timer.paused_remaining += add
                 timer.ends_at = now + timer.paused_remaining
+                if timer.at:
+                    timer.at = format_clock_time(datetime.fromtimestamp(timer.ends_at, tz))
             else:
                 timer.ends_at += add
+                if timer.at:
+                    timer.at = format_clock_time(datetime.fromtimestamp(timer.ends_at, tz))
                 timer.task = self._spawn(
                     self._ring(timer.id, timer.seconds, timer.label, timer.ends_at - now, requester, at_time=timer.at)
                 )
@@ -1038,7 +1055,7 @@ class Hub:
             waited += 0.5
         self._save_timers()
         lang = self.cfg.language if self.cfg.language != "auto" else self.heard_language
-        descriptions = [f"{label(t['seconds'])} timer" + (f" ({t['label']})" if t.get("label") else "") for t in missed]
+        descriptions = [self._timer_desc(t) for t in missed]
         joined = ", ".join(descriptions)
         if lang in {"hi", "hinglish"}:
             message = f"जब मैं बंद थी तब आपका {joined} पूरा हो गया था।"
@@ -1146,7 +1163,7 @@ class Hub:
                     result = self._change_timer(call, requester)
                 case "timer.status":
                     now = self._now().timestamp()
-                    matched = self._match_timers(call.args.get("seconds"), call.args.get("label"))
+                    matched = self._match_timers(call.args.get("seconds"), call.args.get("label"), call.args.get("at"))
                     result = {
                         "timers": [self._timer_summary_dict(t, now) for t in matched],
                         "total": len(self._timers),
@@ -1167,7 +1184,8 @@ class Hub:
                     else:
                         target_seconds = call.args.get("seconds")
                         target_label = call.args.get("label")
-                        matches = self._match_timers(target_seconds, target_label)
+                        target_at = call.args.get("at")
+                        matches = self._match_timers(target_seconds, target_label, target_at)
                         if len(matches) == 0:
                             result = {"cancelled": 0, "notFound": True, "remaining": len(self._timers)}
                         elif len(matches) > 1:
