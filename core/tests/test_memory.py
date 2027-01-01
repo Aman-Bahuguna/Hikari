@@ -12,7 +12,7 @@ from hikari_core.config import Config
 from hikari_core.engines import Engines
 from hikari_core.engines.mock import MockLLM, MockSTT, MockTTS
 from hikari_core.memory.extract import apply_ops, build_prompt, extract, parse_ops
-from hikari_core.memory.store import MemoryStore, similarity
+from hikari_core.memory.store import SHARED, MemoryStore, similarity
 from hikari_core.protocol import PROTOCOL_VERSION
 from hikari_core.server import create_app
 
@@ -68,6 +68,33 @@ def test_search_weights_importance_and_hides_superseded(store):
     store.add("mao", "fact", "The user likes Delhi street food.", importance=0.1)
     store.add("mao", "fact", "The user was born in Delhi.", importance=1.0)
     assert store.search("Delhi", namespace="mao")[0].text == "The user was born in Delhi."
+
+
+def test_every_character_knows_a_shared_memory(store):
+    store.add("mao", "fact", "The user plays guitar.")
+    wedding = store.add("reze", "fact", "The user's name is Riya.", importance=0.9)
+    assert store.recall("what is my name", "mao", 5) == []
+    store.upsert({**wedding.to_item(), "namespace": SHARED})
+    for who in ("mao", "reze", "new-pack"):
+        assert "The user's name is Riya." in [m.text for m in store.recall("what is my name", who, 5)]
+    assert store.query(namespace="mao")[1] == 2 and store.query(namespace="reze")[1] == 1
+    assert [m.id for m in store.query(namespace=SHARED)[0]] == [wedding.id]
+    store.upsert({**wedding.to_item(), "namespace": "mao"})  # kept to one character again
+    assert store.recall("what is my name", "reze", 5) == []
+
+
+def test_shared_memories_repeat_nothing_and_are_never_about_her(store):
+    store.add("mao", "fact", "The user loves chai.")
+    store.add(SHARED, "fact", "The user  loves chai.")
+    assert len(store.recall("chai", "mao", 5)) == 1
+    with pytest.raises(ValueError, match="can't be shared"):
+        store.add(SHARED, "self", "Mao likes rainy days.")
+
+
+def test_recall_keeps_the_same_words_about_her_and_about_you(store):
+    store.add("mao", "self", "I like rainy days.", importance=0.95)
+    store.add("mao", "fact", "I like rainy days.", importance=0.95)
+    assert {m.kind for m in store.recall("rainy days", "mao", 5)} == {"self", "fact"}
 
 
 def test_query_paging_and_kind(store):
@@ -157,6 +184,33 @@ def test_apply_ops_keeps_true_repeats_and_different_likes(store):
     assert apply_ops(store, "mao", [Op("add", "The user lives in Pune")]) == []
     apply_ops(store, "mao", [Op("add", "The user likes Bleach")])
     assert store.query(namespace="mao")[1] == 3  # two likes can both be true
+
+
+def test_extraction_corrects_a_shared_memory_for_everyone(store):
+    from hikari_core.memory.extract import Op
+
+    lives = store.add(SHARED, "fact", "The user lives in Pune.")
+    store.add(SHARED, "fact", "The wedding is on 12 December 2027.")
+    assert apply_ops(store, "mao", [Op("add", "The user lives in Pune.")]) == []  # already known: no private copy
+    apply_ops(
+        store,
+        "mao",
+        [Op("update", "The user lives in Delhi.", id=lives.id), Op("add", "The wedding is on 14 December 2027.")],
+    )
+    known = {m.text for m in store.query(namespace="reze")[0]}
+    assert known == {"The user lives in Delhi.", "The wedding is on 14 December 2027."}
+    apply_ops(store, "mao", [Op("add", "The user lives in Delhi.", kind="self")])
+    assert {m.text for m in store.query(namespace=SHARED)[0]} == known  # a self memory never lands there
+
+
+def test_shared_matches_dont_hide_her_own_outdated_memory(store):
+    from hikari_core.memory.extract import Op
+
+    store.add("mao", "self", "Mao has an exam on 12 December 2026.", importance=0.1)
+    for day in (12, 13, 14):
+        store.add(SHARED, "fact", f"The user has an exam on {day} December 2026.", importance=1.0)
+    apply_ops(store, "mao", [Op("add", "Mao has an exam on 14 December 2026.", kind="self")])
+    assert [m.text for m in store.query(kind="self")[0]] == ["Mao has an exam on 14 December 2026."]
 
 
 def test_extract_end_to_end_with_a_scripted_llm(store):
@@ -264,6 +318,20 @@ def test_memories_window_round_trip(assert_valid):
     assert r2["replyTo"] == "q2" and r2["payload"]["items"][0]["text"] == "The user's name is Riya Sharma."
     assert r3["replyTo"] == "q3" and r3["payload"] == {"items": [], "total": 0}
     assert_valid([r1, r2, r3])
+
+
+def test_an_import_from_the_window_reaches_every_character_once():
+    client, _, hub = make()
+    item = {"id": "import-1", "kind": "fact", "text": "The user is Riya.", "namespace": SHARED, "importance": 0.8}
+    with client, client.websocket_connect("/ws") as ws:
+        hello(ws)
+        for _ in range(2):  # the same reply imported twice
+            ws.send_json(env("memory.upsert", item))
+        ws.send_json(env("memory.query", {"namespace": "reze"}))
+        while (reply := ws.receive_json())["type"] != "memory.results":
+            assert reply["type"] != "error"
+        assert reply["payload"]["total"] == 1 and reply["payload"]["items"][0]["namespace"] == SHARED
+        assert hub._recall("mao")("who is Riya?") == ["The user is Riya."]
 
 
 def test_memory_failures_are_reported_for_rollback():

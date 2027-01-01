@@ -33,7 +33,7 @@ from .config import Config
 from .engines import Engines, build
 from .local_answers import answer
 from .memory.extract import extract
-from .memory.store import MemoryStore
+from .memory.store import SHARED, MemoryStore
 from .mood import MoodEngine
 from .pipeline import Turn, TurnResult, heard_text
 from .proactive import POLL_S, Proactive, idle_seconds, instruction
@@ -384,7 +384,7 @@ class Hub:
                 if client.active_memory:
                     for mid in p.ids:
                         item = self.memory.get(mid)
-                        if item and item.namespace != self.character.id:
+                        if item and item.namespace not in (self.character.id, SHARED):
                             raise ValueError("The active character changed. Run /memories again.")
                 self.memory.delete(list(p.ids))
         except Exception as e:  # noqa: BLE001 - any failure goes to the app, never up into the socket

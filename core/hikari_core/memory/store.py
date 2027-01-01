@@ -1,6 +1,6 @@
 """Long-term memory: one SQLite file, searched lexically (docs/research/04-llm-memory.md §3).
 
-- `memories` holds protocol MemoryItems (fact · episode · self · summary), namespaced by character id.
+- `memories` holds protocol MemoryItems (fact · episode · self · summary), namespaced by character id, or `SHARED`.
 - Two FTS5 indexes over the text: `unicode61` words (Devanagari-safe: combining marks count as letters) and `trigram`
   (romanised Hinglish spelled many ways, "chai"/"chaai", and typos). Search fuses both with reciprocal-rank fusion
   (k=60, trigram weighted 0.5), then weights by importance and recency, as the research design picks.
@@ -22,6 +22,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 KINDS = ("fact", "episode", "self", "summary")
+# The namespace of memories every character knows (after AIRI's "general" memories, github.com/moeru-ai/airi, MIT).
+# Only the user puts one there, in the Memories window. "@" keeps it apart from character ids.
+SHARED = "@shared"
 RRF_K = 60
 W_WORDS, W_TRIGRAM = 1.0, 0.5
 HALF_LIFE_DAYS = 30.0
@@ -203,22 +206,25 @@ class MemoryStore:
         if self.embed:
             with self._lock:
                 exists = self._db.execute(
-                    "SELECT 1 FROM memory_vectors v JOIN memories m ON m.id=v.id WHERE m.namespace=? "
+                    "SELECT 1 FROM memory_vectors v JOIN memories m ON m.id=v.id WHERE m.namespace IN (?,?) "
                     "AND v.model=? AND m.valid_to IS NULL LIMIT 1",
-                    (namespace, self.embed.model),
+                    (namespace, SHARED, self.embed.model),
                 ).fetchone()
             if exists and (encoded := self.embed.encode([text], query=True)):
                 vector = encoded[0]
         matches = self.search(text, namespace=namespace, k=k, vector=vector)
         with self._lock:
             core = self._db.execute(
-                f"SELECT {_COLS} FROM memories WHERE namespace=? AND valid_to IS NULL "
+                f"SELECT {_COLS} FROM memories WHERE namespace IN (?,?) AND valid_to IS NULL "
                 "AND (kind='self' OR (kind='fact' AND importance>=0.9)) "
                 "ORDER BY importance DESC,updated_at DESC LIMIT 2",
-                (namespace,),
+                (namespace, SHARED),
             ).fetchall()
         ranked = [*matches[:1], *(self._row(r) for r in core), *matches[1:]]
-        return list({m.id: m for m in ranked}.values())[:k]
+        unique: dict[tuple[str, str], Memory] = {}
+        for m in ranked:  # a shared memory can repeat one the character already had
+            unique.setdefault((m.kind, " ".join(m.text.split()).casefold()), m)
+        return list(unique.values())[:k]
 
     def consolidate(self, namespace: str) -> str:
         """Merge exact repeats within one kind, then build an extractive digest from the live rows.
@@ -288,6 +294,8 @@ class MemoryStore:
             raise ValueError("a memory needs text")
         if kind not in KINDS:
             raise ValueError(f"unknown memory kind {kind!r}")
+        if kind == "self" and item.get("namespace") == SHARED:
+            raise ValueError("What a character says about herself can't be shared with the others.")
         mid = str(item.get("id") or uuid.uuid4().hex)
         now = now_ms()
         with self._lock, self._db:
@@ -379,12 +387,16 @@ class MemoryStore:
         k: int = 8,
         touch: bool = True,
         vector: bytes | None = None,
+        shared: bool = True,
     ) -> list[Memory]:
-        """Best current memories for `text`: RRF over word and trigram matches × importance × recency."""
+        """Best current memories for `text`: RRF over word and trigram matches × importance × recency.
+
+        `shared=False` looks only at the character's own memories.
+        """
         words, tri = _fts_query(text), _fts_query(text, min_len=3)
         if not words:
             return []
-        where, args = self._filters(kind, namespace, prefix="m.")
+        where, args = self._filters(kind, namespace, prefix="m.", shared=shared)
         ranks: dict[int, float] = {}
         with self._lock:
             for table, query, weight in (("memories_fts", words, W_WORDS), ("memories_tri", tri, W_TRIGRAM)):
@@ -433,14 +445,17 @@ class MemoryStore:
     # ---------- helpers ----------
 
     @staticmethod
-    def _filters(kind: str | None, namespace: str | None, prefix: str = "") -> tuple[str, list]:
+    def _filters(kind: str | None, namespace: str | None, prefix: str = "", shared: bool = True) -> tuple[str, list]:
         where, args = [f"{prefix}valid_to IS NULL"], []
         if kind:
             where.append(f"{prefix}kind = ?")
             args.append(kind)
-        if namespace:
+        if namespace and (namespace == SHARED or not shared):
             where.append(f"{prefix}namespace = ?")
             args.append(namespace)
+        elif namespace:  # a character knows her own memories and the shared ones
+            where.append(f"{prefix}namespace IN (?, ?)")
+            args += [namespace, SHARED]
         return " AND ".join(where), args
 
     @staticmethod
