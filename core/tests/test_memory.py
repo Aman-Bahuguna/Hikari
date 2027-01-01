@@ -91,6 +91,12 @@ def test_shared_memories_repeat_nothing_and_are_never_about_her(store):
         store.add(SHARED, "self", "Mao likes rainy days.")
 
 
+def test_recall_keeps_the_same_words_about_her_and_about_you(store):
+    store.add("mao", "self", "I like rainy days.", importance=0.95)
+    store.add("mao", "fact", "I like rainy days.", importance=0.95)
+    assert {m.kind for m in store.recall("rainy days", "mao", 5)} == {"self", "fact"}
+
+
 def test_query_paging_and_kind(store):
     for i in range(5):
         store.add("mao", "fact" if i % 2 else "self", f"memory number {i} about tea")
@@ -195,6 +201,16 @@ def test_extraction_corrects_a_shared_memory_for_everyone(store):
     assert known == {"The user lives in Delhi.", "The wedding is on 14 December 2027."}
     apply_ops(store, "mao", [Op("add", "The user lives in Delhi.", kind="self")])
     assert {m.text for m in store.query(namespace=SHARED)[0]} == known  # a self memory never lands there
+
+
+def test_shared_matches_dont_hide_her_own_outdated_memory(store):
+    from hikari_core.memory.extract import Op
+
+    store.add("mao", "self", "Mao has an exam on 12 December 2026.", importance=0.1)
+    for day in (12, 13, 14):
+        store.add(SHARED, "fact", f"The user has an exam on {day} December 2026.", importance=1.0)
+    apply_ops(store, "mao", [Op("add", "Mao has an exam on 14 December 2026.", kind="self")])
+    assert [m.text for m in store.query(kind="self")[0]] == ["Mao has an exam on 14 December 2026."]
 
 
 def test_extract_end_to_end_with_a_scripted_llm(store):

@@ -221,9 +221,9 @@ class MemoryStore:
                 (namespace, SHARED),
             ).fetchall()
         ranked = [*matches[:1], *(self._row(r) for r in core), *matches[1:]]
-        unique: dict[str, Memory] = {}
+        unique: dict[tuple[str, str], Memory] = {}
         for m in ranked:  # a shared memory can repeat one the character already had
-            unique.setdefault(" ".join(m.text.split()).casefold(), m)
+            unique.setdefault((m.kind, " ".join(m.text.split()).casefold()), m)
         return list(unique.values())[:k]
 
     def consolidate(self, namespace: str) -> str:
@@ -387,12 +387,16 @@ class MemoryStore:
         k: int = 8,
         touch: bool = True,
         vector: bytes | None = None,
+        shared: bool = True,
     ) -> list[Memory]:
-        """Best current memories for `text`: RRF over word and trigram matches × importance × recency."""
+        """Best current memories for `text`: RRF over word and trigram matches × importance × recency.
+
+        `shared=False` looks only at the character's own memories.
+        """
         words, tri = _fts_query(text), _fts_query(text, min_len=3)
         if not words:
             return []
-        where, args = self._filters(kind, namespace, prefix="m.")
+        where, args = self._filters(kind, namespace, prefix="m.", shared=shared)
         ranks: dict[int, float] = {}
         with self._lock:
             for table, query, weight in (("memories_fts", words, W_WORDS), ("memories_tri", tri, W_TRIGRAM)):
@@ -441,14 +445,14 @@ class MemoryStore:
     # ---------- helpers ----------
 
     @staticmethod
-    def _filters(kind: str | None, namespace: str | None, prefix: str = "") -> tuple[str, list]:
+    def _filters(kind: str | None, namespace: str | None, prefix: str = "", shared: bool = True) -> tuple[str, list]:
         where, args = [f"{prefix}valid_to IS NULL"], []
         if kind:
             where.append(f"{prefix}kind = ?")
             args.append(kind)
-        if namespace == SHARED:
+        if namespace and (namespace == SHARED or not shared):
             where.append(f"{prefix}namespace = ?")
-            args.append(SHARED)
+            args.append(namespace)
         elif namespace:  # a character knows her own memories and the shared ones
             where.append(f"{prefix}namespace IN (?, ?)")
             args += [namespace, SHARED]

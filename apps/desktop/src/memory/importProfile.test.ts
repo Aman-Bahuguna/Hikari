@@ -35,6 +35,21 @@ describe("reading another app's reply", () => {
     expect(parseProfileReply(reply).map((f) => f.text)).toEqual(["The user works with: Rust, Go", "The user runs every Sunday by the lake.", "The user sings."]);
   });
 
+  it("joins a wrapped line without an indent, and nothing else", () => {
+    const texts = (r: string) => parseProfileReply(r).map((f) => f.text);
+    expect(texts("- The user lives in Pune\nand works remotely.\n- The user likes tea.")).toEqual(["The user lives in Pune and works remotely.", "The user likes tea."]);
+    expect(texts("## 1. Demographics\n- The user lives in Pune\nand works remotely.")).toEqual(["The user lives in Pune and works remotely."]);
+    expect(texts("- Likes tea\n\nHope this helps!")).toEqual(["Likes tea"]);
+    expect(texts("- Likes tea\n**Hobbies**\nmany\n- Sings")).toEqual(["Likes tea", "Sings"]);
+    expect(texts("- The user likes tea.\nHope this helps!")).toEqual(["The user likes tea."]);
+  });
+
+  it("reads a very long list under an entry, and cuts it", () => {
+    const [fact] = parseProfileReply(`- The user works with:\n${"  - Rust\n".repeat(20_000)}`);
+    expect(fact.text.startsWith("The user works with: Rust, Rust")).toBe(true);
+    expect(fact.text.length).toBeLessThanOrEqual(MAX_FACT);
+  });
+
   it("reads replies without headings, and drops repeats and empty text", () => {
     expect(parseProfileReply("Here you go\n- Likes tea.\n- likes tea.\n- उसे चाय पसंद है।").map((f) => f.text)).toEqual(["Likes tea.", "उसे चाय पसंद है।"]);
     expect(parseProfileReply("The user is Riya.\nThe user sings.")).toHaveLength(2);

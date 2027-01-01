@@ -55,6 +55,8 @@ export const MAX_FACTS = 200;
 const MARKER = /^\s*(?:[-*•]|\d+[.)])\s+/;
 const OPENS_LIST = /:[*_\s]*$/;
 const SENTENCE_END = /[.!?।][")*_]*$/;
+/** An unknown heading without `#`, such as `**Hobbies**`. */
+const BOLD_LINE = /^\s*(\*\*|__).+\1:?\s*$/;
 /** Lines some apps add under an entry although the prompt doesn't ask for them. */
 const ASIDE = /^[*_]*(?:evidence|date|source|import source)[*_]*\s*:/i;
 const bySection = new Map(Object.entries(HEADINGS).map(([c, h]) => [h.toLowerCase(), c as ProfileCategory]));
@@ -73,19 +75,26 @@ const cut = (s: string) => (s.length > MAX_FACT ? `${s.slice(0, MAX_FACT - 1).tr
  * at all (then each list line, or each line when there is no list, is a fact).
  */
 export function parseProfileReply(reply: string): ProfileFact[] {
-  const lines = reply.split(/\r?\n/).filter((l) => l.trim() && !l.trim().startsWith("```"));
+  const lines = reply.split(/\r?\n/).filter((l) => !l.trim().startsWith("```"));
   const structured = lines.some((l) => sectionOf(l) || MARKER.test(l));
   const facts: ProfileFact[] = [];
   let section: ProfileCategory = "other";
   let indent = 0;
-  let list: { lead: string; items: string[]; nested?: boolean } | undefined;
+  let list: { empty: boolean; nested: boolean } | undefined;
   let last: ProfileFact | undefined;
+  /** The last entry is a list item that stopped mid-sentence, so the next line may continue it without an indent. */
+  let wraps = false;
 
   for (const line of lines) {
+    if (!line.trim()) {
+      wraps = false;
+      continue;
+    }
     const heading = sectionOf(line);
     if (heading || /^\s*#/.test(line)) {
       section = heading ?? "other";
       list = last = undefined;
+      wraps = false;
       continue;
     }
     const listed = MARKER.test(line);
@@ -94,26 +103,30 @@ export function parseProfileReply(reply: string): ProfileFact[] {
     if (!text) continue;
     if (ASIDE.test(text)) {
       list = last = undefined;
+      wraps = false;
       continue;
     }
     // Some models list items at the entry's own depth. Once a deeper item was seen, that depth is the next entry.
     if (last && list && (depth > indent || (!list.nested && listed && !SENTENCE_END.test(text) && !OPENS_LIST.test(text)))) {
-      list.items.push(text);
+      last.text += `${list.empty ? "" : ","} ${text}`;
+      list.empty = false;
       list.nested ||= depth > indent;
-      last.text = `${list.lead} ${list.items.join(", ")}`;
+      wraps = false;
       continue;
     }
     list = undefined;
-    if (last && depth > indent) {
+    if (last && (depth > indent || (wraps && !listed && !BOLD_LINE.test(line) && !OPENS_LIST.test(text)))) {
       // A wrapped line continues the entry. A list under a whole sentence is an entry's detail, so it joins too.
-      last.text = `${last.text} ${text}`;
+      last.text += ` ${text}`;
+      wraps &&= !SENTENCE_END.test(text);
       continue;
     }
+    wraps = listed && !SENTENCE_END.test(text);
     if (structured && !listed && section === "other") continue; // "Sure, here's what I know:"
     last = { category: section, text };
     facts.push(last);
     indent = depth;
-    if (OPENS_LIST.test(text)) list = { lead: text, items: [] };
+    if (OPENS_LIST.test(text)) list = { empty: true, nested: false };
   }
 
   const seen = new Set<string>();

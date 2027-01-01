@@ -26,10 +26,11 @@ export function previewMode(): LinkMode {
 /** Replies from a stand-in core land after a short, real-feeling delay. */
 const FAKE_LATENCY_MS = 220;
 
-export type Emit = (type: MessageType, payload: unknown) => void;
+export type Emit = (type: MessageType, payload: unknown, replyTo?: string) => void;
 /** Deliver a message to this window's listeners as if the core had sent it (browser preview only). */
-const injectLocal: Emit = (type, payload) =>
-  (window as unknown as { hikariCore?: { inject: Emit } }).hikariCore?.inject(type, payload);
+const injectLocal: Emit = (type, payload, replyTo) =>
+  (window as unknown as { hikariCore?: { inject: (type: MessageType, payload: unknown, turnId?: string, id?: string, replyTo?: string) => void } })
+    .hikariCore?.inject(type, payload, undefined, undefined, replyTo);
 
 /** `standIn` gets an `emit` for messages it sends on its own later (e.g. training progress). */
 export function usePanelLink(standIn?: (emit: Emit) => StandIn) {
@@ -43,7 +44,7 @@ export function usePanelLink(standIn?: (emit: Emit) => StandIn) {
       await sendToCore(type, payload, extra);
       if (!fake) return;
       const replies = fake.handle(type, payload);
-      if (replies.length) setTimeout(() => replies.forEach((r) => injectLocal(r.type, r.payload)), FAKE_LATENCY_MS);
+      if (replies.length) setTimeout(() => replies.forEach((r) => injectLocal(r.type, r.payload, extra?.id)), FAKE_LATENCY_MS);
     },
     [fake],
   );

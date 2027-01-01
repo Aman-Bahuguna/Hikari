@@ -75,6 +75,9 @@ export function Memory() {
   const [importing, setImporting] = useState(false);
   /** An import on its way: `check` is the query whose answer proves the core has handled every item. */
   const importRun = useRef<{ count: number; failed: number; check?: string } | null>(null);
+  /** One import at a time, so its failures are never counted against another. */
+  const [importBusy, setImportBusy] = useState(false);
+  if (importBusy && !connected) setImportBusy(false); // the core is gone, and its answer with it
   const [toasts, setToasts] = useState<Toast[]>([]);
   const listEl = useRef<HTMLDivElement>(null);
   const sentinel = useRef<HTMLDivElement>(null);
@@ -90,6 +93,19 @@ export function Memory() {
     if (link.fake) (window as unknown as { hikariMemory: unknown }).hikariMemory = link.fake;
   }, [link.fake]);
 
+  /** The import's own query was answered (`checked`) or failed: say how it went. Other queries change nothing. */
+  const settleImport = useCallback((queryId: string | undefined, checked: boolean) => {
+    const run = importRun.current;
+    if (!run?.check || run.check !== queryId) return;
+    importRun.current = null;
+    setImportBusy(false);
+    const saved = run.count - run.failed;
+    if (run.failed) toast({ kind: "error", title: `Couldn't save ${run.failed} of ${run.count} memories.` });
+    else if (!checked) toast({ kind: "error", title: "Couldn't check that the import was saved.", detail: "You can run it again: nothing is saved twice." });
+    else toast({ kind: "ok", title: saved === 1 ? "Remembered 1 thing." : `Remembered ${saved} things.`, detail: "Every character knows now." });
+    if (checked && saved) setNsPick(SHARED);
+  }, [toast]);
+
   const filter = useMemo(() => ({ text: q, kind, namespace }), [q, kind, namespace]);
   const query = useCallback(
     (offset: number, limit = PAGE_SIZE, fresh = false) => {
@@ -98,10 +114,13 @@ export function Memory() {
       const id = `memory-query-${globalThis.crypto.randomUUID()}`;
       dispatch({ type: "query", id, seq: s, gen: gen.current, offset, limit });
       send("memory.query", buildQuery({ ...filter, offset, limit }), { id })
-        .catch(() => dispatch({ type: "queryFailed", replyTo: id }));
+        .catch(() => {
+          dispatch({ type: "queryFailed", replyTo: id });
+          settleImport(id, false);
+        });
       return id;
     },
-    [filter, send],
+    [filter, send, settleImport],
   );
 
   // A new filter (or the core coming back) starts the list over. The same filter isn't asked twice in a row (React's
@@ -126,14 +145,7 @@ export function Memory() {
         if (e.type === "memory.results") {
           const r = e.payload as MemoryResults;
           dispatch({ type: "results", replyTo: e.replyTo, items: cleanItems(r.items), total: typeof r.total === "number" ? r.total : undefined });
-          const run = importRun.current;
-          if (run?.check && (!e.replyTo || e.replyTo === run.check)) {
-            importRun.current = null;
-            const saved = run.count - run.failed;
-            if (run.failed) toast({ kind: "error", title: `Couldn't save ${run.failed} of ${run.count} memories.` });
-            else toast({ kind: "ok", title: saved === 1 ? "Remembered 1 thing." : `Remembered ${saved} things.`, detail: "Every character knows now." });
-            if (saved) setNsPick(SHARED);
-          }
+          settleImport(e.replyTo, true);
           return;
         }
         const err = e.payload as ErrorInfo;
@@ -142,13 +154,15 @@ export function Memory() {
           importRun.current.failed++;
           return;
         }
-        if (what === "query") dispatch({ type: "queryFailed", replyTo: e.replyTo });
-        else if (what === "upsert" || what === "delete") {
+        if (what === "query") {
+          dispatch({ type: "queryFailed", replyTo: e.replyTo });
+          settleImport(e.replyTo, false);
+        } else if (what === "upsert" || what === "delete") {
           dispatch({ type: "opFailed", opKind: what === "upsert" ? "edit" : "delete" });
           toast({ kind: "error", title: what === "upsert" ? "Couldn't save your edit, so it was put back." : "Couldn't forget that, so it was put back.", detail: err.message });
         } else if (what === "other") toast({ kind: "error", title: "Memory problem", detail: err.message });
       }),
-    [toast],
+    [toast, settleImport],
   );
 
   const items = visibleItems(state);
@@ -194,6 +208,7 @@ export function Memory() {
     setImporting(false);
     const run: NonNullable<typeof importRun.current> = { count: facts.length, failed: 0 };
     importRun.current = run;
+    setImportBusy(true);
     try {
       for (const item of importedItems(facts, wallClock())) {
         await send("memory.upsert", item, { id: `memory-import-${globalThis.crypto.randomUUID()}` });
@@ -201,6 +216,7 @@ export function Memory() {
       run.check = refresh();
     } catch (e) {
       importRun.current = null;
+      setImportBusy(false);
       refresh();
       toast({ kind: "error", title: "The import stopped before it finished. You can run it again.", detail: String(e) });
     }
@@ -372,7 +388,7 @@ export function Memory() {
               }}
             />
           </label>
-          <button className="st-btn" disabled={!connected} onClick={() => setImporting(true)}>Import…</button>
+          <button className="st-btn" disabled={!connected || importBusy} onClick={() => setImporting(true)}>{importBusy ? "Importing…" : "Import…"}</button>
         </header>
 
         {picked.length > 0 && (

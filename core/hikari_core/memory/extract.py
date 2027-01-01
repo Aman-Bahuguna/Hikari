@@ -135,9 +135,8 @@ def apply_ops(
             new = store.supersede(op.id, old.namespace, op.text, old.kind, op.importance, source_turn_id)
             done.append(f"updated {op.id} → {new.id}: {op.text}")
             continue
-        near = store.search(op.text, namespace=namespace, k=3, touch=False)
-        if op.kind == "self":  # about this character: a shared memory is never that
-            near = [m for m in near if m.namespace == namespace]
+        # A "self" memory is about this character, and a shared one never is, so those may not take up the three places.
+        near = store.search(op.text, namespace=namespace, k=3, touch=False, shared=op.kind != "self")
         if any(contained(op.text, m.text, at_least=1.0) for m in near):
             continue  # every word of it is already in a memory ("lives in Pune" ⊂ "moved from Delhi, lives in Pune")
         changed = [m for m in near if m.kind == op.kind and differs_in_detail(op.text, m.text)]
