@@ -2,6 +2,18 @@
 
 Newest first. "A" = Person A (Body & Desktop), "B" = Person B (Brain & Voice).
 
+## 2027-01-02 — Two VRoid sample characters, and a playground on the website (A)
+
+- **Models:** AIRI ships four preset models. Hiyori (Pro and Free) was already here; the other two, VRoid's
+  `AvatarSample_A` and `AvatarSample_B`, are now **Yuna** and **Nova**, our first bundled VRM packs. pixiv allows free use
+  and redistribution but not selling the files, so `fetch:assets` downloads them (27 MB each, SHA-256 pinned) and git holds
+  only our persona, portrait and settings. Terms in `docs/LICENSES.md`.
+- **Playground:** the website runs the app's own Iki renderer and lip-sync engine from `apps/desktop/src`, not a copy, so it
+  can't drift. `website/vite.config.ts` resolves that code's packages from the website's install. Nothing heavy loads until
+  the visitor asks (then ~40 kB of gzipped JS plus one 3–6 MB rig). The VRMs are too big for a web page and stay app-only.
+- **Voice there:** the browser's on-device voices only (`localService`), because others send the text to a server. Without
+  one, only the lips move. Browsers give no phonemes, so mouth shapes come from the spelling, re-synced at each word.
+
 ## 2026-12-29 — Semantic memory embeddings: EmbeddingGemma via loopback Ollama (B)
 
 - **Model chosen:** `embeddinggemma` (Google EmbeddingGemma, `gemma3` architecture, 307.58M parameters, BF16,

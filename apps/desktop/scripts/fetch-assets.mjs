@@ -2,15 +2,18 @@
 // Fetches avatar assets that must NOT be committed (see docs/LICENSES.md):
 //   1. Live2D sample models (Free Material License) from Live2D's official
 //      CubismWebSamples repo → public/characters/<id>/model/
-//   2. Live2D Cubism Core (Live2D Proprietary Software License) from the
+//   2. VRoid's two sample avatars (pixiv's conditions of use, free redistribution allowed), from the mirror
+//      Project AIRI uses → public/characters/<id>/model/, checked against a pinned SHA-256
+//   3. Live2D Cubism Core (Live2D Proprietary Software License) from the
 //      "Cubism SDK for Web" zip that YOU download (accepting Live2D's terms) from
 //      https://www.live2d.com/en/sdk/download/web/ → public/live2d/
-//   3. Copies characters/<id>/character.json packs into public/characters/.
+//   4. Copies characters/<id>/character.json packs into public/characters/.
 //
 // Usage: pnpm fetch:assets [--sdk ~/Downloads/CubismSdkForWeb-5-r.5.zip]
 //   Without --sdk it looks for ~/Downloads/CubismSdkForWeb-*.zip.
 import { execFileSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -21,6 +24,11 @@ const SAMPLES_REPO = "https://github.com/Live2D/CubismWebSamples.git";
 // Pinned commit-ish for reproducibility; bump deliberately.
 const SAMPLES_REF = "develop";
 const LIVE2D_SAMPLES = { hiyori: "Hiyori", haru: "Haru", mao: "Mao", rice: "Rice" };
+const VROID_MIRROR = "https://dist.ayaka.moe/vrm-models/VRoid-Hub";
+const VROID_SAMPLES = {
+  yuna: { path: "AvatarSample-A/AvatarSample_A.vrm", sha256: "2a0ccd84880b03d7b65503d8b6287f7a97f3bb4fab70a5fd0a47b433c97827f5" },
+  nova: { path: "AvatarSample-B/AvatarSample_B.vrm", sha256: "7fca4a77fdc60ab2c78a9907430744562626180125fa386eb74fb2ea15c2e518" },
+};
 
 const run = (cmd, args, opts = {}) => execFileSync(cmd, args, { stdio: "inherit", ...opts });
 
@@ -42,6 +50,32 @@ function fetchSamples() {
     }
   } finally {
     rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
+/** A failed download only costs these two characters, so it warns and lets the rest of the setup finish. */
+async function fetchVroid() {
+  for (const [id, { path, sha256 }] of Object.entries(VROID_SAMPLES)) {
+    const file = path.split("/").at(-1);
+    const out = join(pub, "characters", id, "model", file);
+    if (existsSync(out)) {
+      console.log(`✓ ${file} already present`);
+      continue;
+    }
+    try {
+      console.log(`… ${file} (27 MB)`);
+      const res = await fetch(`${VROID_MIRROR}/${path}`, { signal: AbortSignal.timeout(300_000) });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = Buffer.from(await res.arrayBuffer());
+      const got = createHash("sha256").update(data).digest("hex");
+      if (got !== sha256) throw new Error(`checksum mismatch (${got})`);
+      mkdirSync(dirname(out), { recursive: true });
+      writeFileSync(`${out}.part`, data);
+      renameSync(`${out}.part`, out);
+      console.log(`✓ ${file} → public/characters/${id}/model`);
+    } catch (e) {
+      console.warn(`! Couldn't fetch ${file}: ${e.message}. Run pnpm fetch:assets again to retry.`);
+    }
   }
 }
 
@@ -94,5 +128,6 @@ function* walk(d) {
 }
 
 fetchSamples();
+await fetchVroid();
 await import("./sync-packs.mjs");
 fetchCore();
