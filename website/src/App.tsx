@@ -3,6 +3,7 @@ import { Footer, ReleaseModal } from './site/Footer';
 import { Header } from './site/Header';
 import { PointerWater } from './site/PointerWater';
 import { Hero } from './site/Hero';
+import { Playground } from './site/Playground';
 import { SakuraCanvas } from './site/SakuraCanvas';
 import { Cast, DesktopStage, FinalCta, Inside, OpenSource, Privacy, Roadmap, Statement, Voice } from './site/Sections';
 import { ScrollTrigger, useReveals } from './site/motion';
@@ -31,6 +32,7 @@ export default function App() {
         <Statement />
         <DesktopStage />
         <Cast />
+        <Playground />
         <Voice />
         <Inside />
         <Privacy />

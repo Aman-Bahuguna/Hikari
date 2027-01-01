@@ -1,0 +1,23 @@
+{
+  "id": "nova",
+  "displayName": "Nova",
+  "renderer": "vrm",
+  "modelPath": "model/AvatarSample_B.vrm",
+  "scale": 1.0,
+  "persona": "persona.md",
+  "voice": {
+    "engine": "hima",
+    "voiceId": "Sneha"
+  },
+  "defaultLanguage": "hinglish",
+  "signatureMotions": [
+    "clap",
+    "point",
+    "laugh"
+  ],
+  "license": {
+    "source": "AvatarSample_B by VRoid Project (pixiv Inc.)",
+    "terms": "pixiv's conditions of use for VRoid sample models: anyone may use, modify and redistribute it free of charge, commercially too; no credit needed. Not CC0. The model file may not be sold, used to build a character-creation service, or used to suggest pixiv's endorsement.",
+    "url": "https://vroid.pixiv.help/hc/en-us/articles/4402394424089"
+  }
+}
