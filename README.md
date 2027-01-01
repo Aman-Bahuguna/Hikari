@@ -168,7 +168,7 @@ Screens come from the desktop interface in the development browser preview; pane
 
 ## The cast
 
-With Cubism Core and the sample assets installed, all nine characters use full-body Live2D by default. Five also have Iki rigs. Choose **Character Studio → Full-body model** to change one character’s rig. Each rig has its own move list and shares the character’s persona and memory. The examples below include Iki signature moves.
+With Cubism Core and the sample assets installed, nine characters use full-body Live2D by default, and Yuna and Nova are 3D (VRM). Five also have Iki rigs. Choose **Character Studio → Full-body model** to change one character’s rig. Each rig has its own move list and shares the character’s persona and memory. The examples below include Iki signature moves.
 
 <img src="assets/readme/signature-poses.webp" alt="Makima folds her hands, Reze offers a flower, Rize reads an open book, Cheng Xiaoshi presses his palms together, and Lu Guang studies a photo" width="100%">
 
@@ -180,6 +180,7 @@ With Cubism Core and the sample assets installed, all nine characters use full-b
 | Cheng Xiaoshi | Cubism or Iki | Palm-to-palm clap, photo dive, and sheepish neck rub |
 | Lu Guang | Cubism or Iki | Studies a photo with glowing blue eyes, folds his arms and nods, and pauses to think |
 | Hiyori, Haru, Mao, Rice | Live2D | Motions supplied by the sample models |
+| Yuna, Nova | VRM | 3D sample avatars by VRoid Project, with expressions, lip sync and everyday gestures |
 | Imported `.vrm` models | VRM 0.x and 1.0 | Idle animation, lip sync, expressions, and everyday gestures |
 
 <details>
