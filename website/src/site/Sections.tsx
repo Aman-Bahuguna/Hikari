@@ -174,7 +174,8 @@ const VISEMES = ['aa', 'ih', 'ou', 'ee', 'oh'];
 
 export function Voice() {
   const [i, setI] = useState(0);
-  const [shown, setShown] = useState(0);
+  const [reduced] = useState(prefersReducedMotion);
+  const [typed, setTyped] = useState(0);
   const [mouth, setMouth] = useState<number[]>([0, 0, 0, 0, 0]);
   const root = useRef<HTMLElement>(null);
   const live = useRef(false);
@@ -188,12 +189,8 @@ export function Voice() {
   }, []);
 
   useEffect(() => {
-    const reduced = prefersReducedMotion();
+    if (reduced) return;
     const phrase = PHRASES[i].text;
-    if (reduced) {
-      setShown(phrase.length);
-      return;
-    }
     let n = 0;
     let raf = 0, last = 0;
     const step = (t: number) => {
@@ -201,7 +198,7 @@ export function Voice() {
       if (!live.current || t - last < 55) return;
       last = t;
       n = Math.min(phrase.length, n + 1);
-      setShown(n);
+      setTyped(n);
       const ch = phrase[n - 1]?.toLowerCase() ?? ' ';
       const has = (set: string) => [...set].some((c) => ch.includes(c));
       const target = [has('aाआ') ? 1 : 0.15, has('iीि') ? 0.9 : 0.1, has('uूुo') ? 0.9 : 0.1, has('eेै') ? 0.9 : 0.1, has('oोौ') ? 0.8 : 0.1];
@@ -210,16 +207,17 @@ export function Voice() {
       if (n >= phrase.length) {
         cancelAnimationFrame(raf);
         setTimeout(() => {
-          setShown(0);
+          setTyped(0);
           setI((x) => (x + 1) % PHRASES.length);
         }, 2200);
       }
     };
     raf = requestAnimationFrame(step);
     return () => cancelAnimationFrame(raf);
-  }, [i]);
+  }, [i, reduced]);
 
   const p = PHRASES[i];
+  const shown = reduced ? p.text.length : typed;
   return (
     <section id="voice" ref={root} className="sec sec-dark voice" aria-labelledby="voice-title">
       <div className="wrap voice-grid">
