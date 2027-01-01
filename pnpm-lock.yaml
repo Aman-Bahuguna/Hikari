@@ -20,8 +20,8 @@ importers:
         specifier: 0.18.0
         version: 0.18.0
       '@pixiv/three-vrm':
-        specifier: 3.6.0
-        version: 3.6.0(three@0.187.0)
+        specifier: 3.7.0
+        version: 3.7.0(three@0.187.0)
       '@tauri-apps/api':
         specifier: ^2.13.0
         version: 2.13.0
@@ -295,64 +295,64 @@ packages:
     peerDependencies:
       pixi.js: ^8.0.0
 
-  '@pixiv/three-vrm-core@3.6.0':
-    resolution: {integrity: sha512-7EkJVfcUQ6HSqktL0i1GgAW2x35HRF0d3KdGvgRWItkbt1E0rSmgyIG18FvoxMlLsZEsEPGp7UuB0oLAoyL9qA==}
+  '@pixiv/three-vrm-core@3.7.0':
+    resolution: {integrity: sha512-Cq3Go03qN3F+BCgm+aHwKZDwE5+jCpQulAXqpVNkwVeneMvTXSEcOJwwtlws99XauS2HScbIXmj0UMbfZER06g==}
     peerDependencies:
       three: '>=0.137'
 
-  '@pixiv/three-vrm-materials-hdr-emissive-multiplier@3.6.0':
-    resolution: {integrity: sha512-m/rES9X+X/8Jrt8R7Kwh6V7pPoekCwv+N/bRPPmznYra3wEdWUbdTADjt6WTBGjBYbNb3idYPIVcxymgyPZYsw==}
+  '@pixiv/three-vrm-materials-hdr-emissive-multiplier@3.7.0':
+    resolution: {integrity: sha512-6lBS0+wy+aSwsq43HHMqrcLI56XdAE7XvWNlTKlZszRE1DUGkvIwj9wxwoEOqlEuTLOUjPdRyBjkCXoT2Z5gZg==}
     peerDependencies:
       three: '>=0.137'
 
-  '@pixiv/three-vrm-materials-mtoon@3.6.0':
-    resolution: {integrity: sha512-DpWxYLDg8hbKxvlkOTakT7QJ6mzxAcVex7uUv438m42R1su7mQBto0YxzlZnh2Q1syrTgCPfFCsohCVJbVfLMQ==}
+  '@pixiv/three-vrm-materials-mtoon@3.7.0':
+    resolution: {integrity: sha512-o/y58bKfd19C21O5ad2Iw5OvAGD1sTaI1P38NyS7IejBWaodaHTdGuBTeXKWVaGG//DsFFHdq5aPDpTCxD+7/A==}
     peerDependencies:
       three: '>=0.137'
 
-  '@pixiv/three-vrm-materials-v0compat@3.6.0':
-    resolution: {integrity: sha512-DBNJisrz73C1uNC8p1MDSKrzPdkBNZOPHB7SRpR5m9ekXV27TSWrevVSOAR73gjiztiaGB9bLg1AdDujMnhg5A==}
+  '@pixiv/three-vrm-materials-v0compat@3.7.0':
+    resolution: {integrity: sha512-XevQx1xtIJ25Jmu+uNiIkXzAguzQd+B4IHw9LnOewTP5GiAxQITe6xrEw2DS066db6mZwQMj31GSCuod8aKEWA==}
     peerDependencies:
       three: '>=0.137'
 
-  '@pixiv/three-vrm-node-constraint@3.6.0':
-    resolution: {integrity: sha512-UBNMJL5yIEsZEmmYGUiszLjCNb3IOfa0IHLsx0g5yd3DM2i3oCgvQuiDaHBCn4yHPfHEEzOxNTr61eZnQ6hqUg==}
+  '@pixiv/three-vrm-node-constraint@3.7.0':
+    resolution: {integrity: sha512-0qz8GkGIypea1Pqb68QCyQslt0vwkbW6ZPl8BXVyGqkZkymwEUq5XGvpg1YXcdKX7RsYqfseZa9DMa5tLNP7/w==}
     peerDependencies:
       three: '>=0.137'
 
-  '@pixiv/three-vrm-springbone@3.6.0':
-    resolution: {integrity: sha512-PkHGvy8o9E+cuV2qxQFS4XkxempopKyOINdLqEtFIhb4a9MWNiSpm7klw7zCgrjI2SsjCo9rX8Mki9cqFS4MqA==}
+  '@pixiv/three-vrm-springbone@3.7.0':
+    resolution: {integrity: sha512-5mGQDK6IXj1OhWbG6bF6XgcTUUVwGcDMV3Czdp7AzkPQWMSycSx2/TSI4Qo5Of4UxOzfVjH0eSiOOdxWuc/GCA==}
     peerDependencies:
       three: '>=0.137'
 
-  '@pixiv/three-vrm@3.6.0':
-    resolution: {integrity: sha512-jqQACZ6f+VAy/h+WLi8FPWh9Z6yZxQcM5jf9mWTZxaEzYoG7RXA99A7wBP2d4Rwy7yLzASSdjSXGS2fO4K0WLQ==}
+  '@pixiv/three-vrm@3.7.0':
+    resolution: {integrity: sha512-6kqa1kBMoQ7667ZYs3d1qPRR2z82xCIAIwDAW6D+vR2VhF1Ol82FFjugM5/54CKDtMdORIL9ySJoIAU2c3HODg==}
     peerDependencies:
       three: '>=0.137'
 
-  '@pixiv/types-vrm-0.0@3.6.0':
-    resolution: {integrity: sha512-dOdYg18m8Ag63DD2d12/PtzIRZmwrHF/tiBVo0hAqKDzw476Q+AGSgVWStC+SERrTS86KvwfA46MDSnyq7fcMw==}
+  '@pixiv/types-vrm-0.0@3.7.0':
+    resolution: {integrity: sha512-uXU0S16Z7QqnujtTj4/4WoBwMkyUd4f+9X1/EeSlWDYiWxpd2RGQqDhLQ6XcUXEjUNXJkpxh3WSVKlemVyqj6Q==}
 
-  '@pixiv/types-vrmc-materials-hdr-emissive-multiplier-1.0@3.6.0':
-    resolution: {integrity: sha512-rsWBLSG5f6ImaAZ3yNv8uLIBchrUvh2/SKq7c/W4dDAUYKINxynogTxSG20sMwciMAQy4OSoKmrhiEmECnFCew==}
+  '@pixiv/types-vrmc-materials-hdr-emissive-multiplier-1.0@3.7.0':
+    resolution: {integrity: sha512-PeDcY36QpjamGlPG6jDmMeYvrawIEI516RpMr90cYvs1rcPga0zg0SpPjh9tIPiloypJFImsd5B+6R2jfUc6NA==}
 
-  '@pixiv/types-vrmc-materials-mtoon-1.0@3.6.0':
-    resolution: {integrity: sha512-W5Kr4VsGJPTaWoRFRjQIgn9hgKIBkYdjkQ8x8PeCjSF4VlLeWKlQTDekWa1e0yQ//zBmmgYz/5t71OxmcAfuDg==}
+  '@pixiv/types-vrmc-materials-mtoon-1.0@3.7.0':
+    resolution: {integrity: sha512-WKHqfOEIAseucSVYdpk9sxWBH2/gxC3CHMwCddKPqCCLi1HAeYS5dKaw5pO5fGBLWuJZ5wSEMwHz49aYgI7bEQ==}
 
-  '@pixiv/types-vrmc-node-constraint-1.0@3.6.0':
-    resolution: {integrity: sha512-Ng6HZZdOcQgZ2tFHZ0TZV+H1mwMdw6SEp5mi2ui+sXn18n/qx7lFV0x/d822xZUsGcFQYTMhVxEx52zc/Ypnig==}
+  '@pixiv/types-vrmc-node-constraint-1.0@3.7.0':
+    resolution: {integrity: sha512-ncUV1yCzhtXShNrdZ24X4zTTHdjpvF6Rgjh3IqEj+ZtYNUIMukkOPX9v1dBj++05t6KYq8jFFZ5ESUpHUa2C3g==}
 
-  '@pixiv/types-vrmc-springbone-1.0@3.6.0':
-    resolution: {integrity: sha512-tNIc0iqLxdVoFcZ+WkNcxJAu5NmTNztryEnSlhW6in8Gzo58SQDGnI4YJfBmilGF04ddHyFmCV893mllEO239A==}
+  '@pixiv/types-vrmc-springbone-1.0@3.7.0':
+    resolution: {integrity: sha512-pEBBU/96M6LCd8UHgL6koIyB1a4BvjPqGZyKYiuz/v/V8WV8PFNrIQvjm18gdXH+1MHfybsqwn+oRy4yAwrKqA==}
 
-  '@pixiv/types-vrmc-springbone-extended-collider-1.0@3.6.0':
-    resolution: {integrity: sha512-qrgG4IrN8yLMacH81q7inG5Er5LEja2IIqhe0jUK5StBUCJ9Ah/JU7TclYlJU1djiLKS89OIkpHQ2rjO8Ecd0A==}
+  '@pixiv/types-vrmc-springbone-extended-collider-1.0@3.7.0':
+    resolution: {integrity: sha512-oWNRZWUJlW8r4I701uZtZkwxK7iaRbSekd3sfRIKhgxjqFYRqnkduwJT/jmLpbptS2E4NrHofuVmAQL9KzvsKg==}
 
-  '@pixiv/types-vrmc-springbone-limit-1.0@3.6.0':
-    resolution: {integrity: sha512-8bozTGbNbwI7I5EzHXmqlQA0+OQPPaLdHswO1sYdlYE1ZNEuy4s4rLg4dQMu7lo+4eo01IYvcnjjHCMQxuikxw==}
+  '@pixiv/types-vrmc-springbone-limit-1.0@3.7.0':
+    resolution: {integrity: sha512-CkRh9w6rc8yec8HoFNQOUUKPsQluNXE7S55VjN/hC+rOAqDhiyZUrCEvVsnOUfO0W4XrnFrNn1KDwm1BQvDp+A==}
 
-  '@pixiv/types-vrmc-vrm-1.0@3.6.0':
-    resolution: {integrity: sha512-VnEAm+efvrjSclGYZqETXfuIQ3VJjbivsOxGT2M0qOMz6ZdlB66cI8w+NvO7DtM3xymu2+FhCKsVYCWP1+BYjw==}
+  '@pixiv/types-vrmc-vrm-1.0@3.7.0':
+    resolution: {integrity: sha512-u39m7mu4dr9ngeStZW5WJ9/fGwcm2umAQUOddeTgxHtf1M6FwhlTTMZFpCblRrbx0/Q1i72g97ije34KvitMtg==}
 
   '@rolldown/binding-android-arm-eabi@1.5.1':
     resolution: {integrity: sha512-ZGJ1GJMeVhFHiNbnHbct7YzanG2lBXfP1hiKVck278QOe2jQhPttXQ+euA1UbwrR9QgL057bMzJZVICpFnbXAQ==}
@@ -1728,67 +1728,67 @@ snapshots:
     dependencies:
       pixi.js: 8.23.0
 
-  '@pixiv/three-vrm-core@3.6.0(three@0.187.0)':
+  '@pixiv/three-vrm-core@3.7.0(three@0.187.0)':
     dependencies:
-      '@pixiv/types-vrm-0.0': 3.6.0
-      '@pixiv/types-vrmc-vrm-1.0': 3.6.0
+      '@pixiv/types-vrm-0.0': 3.7.0
+      '@pixiv/types-vrmc-vrm-1.0': 3.7.0
       three: 0.187.0
 
-  '@pixiv/three-vrm-materials-hdr-emissive-multiplier@3.6.0(three@0.187.0)':
+  '@pixiv/three-vrm-materials-hdr-emissive-multiplier@3.7.0(three@0.187.0)':
     dependencies:
-      '@pixiv/types-vrmc-materials-hdr-emissive-multiplier-1.0': 3.6.0
+      '@pixiv/types-vrmc-materials-hdr-emissive-multiplier-1.0': 3.7.0
       three: 0.187.0
 
-  '@pixiv/three-vrm-materials-mtoon@3.6.0(three@0.187.0)':
+  '@pixiv/three-vrm-materials-mtoon@3.7.0(three@0.187.0)':
     dependencies:
-      '@pixiv/types-vrm-0.0': 3.6.0
-      '@pixiv/types-vrmc-materials-mtoon-1.0': 3.6.0
+      '@pixiv/types-vrm-0.0': 3.7.0
+      '@pixiv/types-vrmc-materials-mtoon-1.0': 3.7.0
       three: 0.187.0
 
-  '@pixiv/three-vrm-materials-v0compat@3.6.0(three@0.187.0)':
+  '@pixiv/three-vrm-materials-v0compat@3.7.0(three@0.187.0)':
     dependencies:
-      '@pixiv/types-vrm-0.0': 3.6.0
-      '@pixiv/types-vrmc-materials-mtoon-1.0': 3.6.0
+      '@pixiv/types-vrm-0.0': 3.7.0
+      '@pixiv/types-vrmc-materials-mtoon-1.0': 3.7.0
       three: 0.187.0
 
-  '@pixiv/three-vrm-node-constraint@3.6.0(three@0.187.0)':
+  '@pixiv/three-vrm-node-constraint@3.7.0(three@0.187.0)':
     dependencies:
-      '@pixiv/types-vrmc-node-constraint-1.0': 3.6.0
+      '@pixiv/types-vrmc-node-constraint-1.0': 3.7.0
       three: 0.187.0
 
-  '@pixiv/three-vrm-springbone@3.6.0(three@0.187.0)':
+  '@pixiv/three-vrm-springbone@3.7.0(three@0.187.0)':
     dependencies:
-      '@pixiv/types-vrm-0.0': 3.6.0
-      '@pixiv/types-vrmc-springbone-1.0': 3.6.0
-      '@pixiv/types-vrmc-springbone-extended-collider-1.0': 3.6.0
-      '@pixiv/types-vrmc-springbone-limit-1.0': 3.6.0
+      '@pixiv/types-vrm-0.0': 3.7.0
+      '@pixiv/types-vrmc-springbone-1.0': 3.7.0
+      '@pixiv/types-vrmc-springbone-extended-collider-1.0': 3.7.0
+      '@pixiv/types-vrmc-springbone-limit-1.0': 3.7.0
       three: 0.187.0
 
-  '@pixiv/three-vrm@3.6.0(three@0.187.0)':
+  '@pixiv/three-vrm@3.7.0(three@0.187.0)':
     dependencies:
-      '@pixiv/three-vrm-core': 3.6.0(three@0.187.0)
-      '@pixiv/three-vrm-materials-hdr-emissive-multiplier': 3.6.0(three@0.187.0)
-      '@pixiv/three-vrm-materials-mtoon': 3.6.0(three@0.187.0)
-      '@pixiv/three-vrm-materials-v0compat': 3.6.0(three@0.187.0)
-      '@pixiv/three-vrm-node-constraint': 3.6.0(three@0.187.0)
-      '@pixiv/three-vrm-springbone': 3.6.0(three@0.187.0)
+      '@pixiv/three-vrm-core': 3.7.0(three@0.187.0)
+      '@pixiv/three-vrm-materials-hdr-emissive-multiplier': 3.7.0(three@0.187.0)
+      '@pixiv/three-vrm-materials-mtoon': 3.7.0(three@0.187.0)
+      '@pixiv/three-vrm-materials-v0compat': 3.7.0(three@0.187.0)
+      '@pixiv/three-vrm-node-constraint': 3.7.0(three@0.187.0)
+      '@pixiv/three-vrm-springbone': 3.7.0(three@0.187.0)
       three: 0.187.0
 
-  '@pixiv/types-vrm-0.0@3.6.0': {}
+  '@pixiv/types-vrm-0.0@3.7.0': {}
 
-  '@pixiv/types-vrmc-materials-hdr-emissive-multiplier-1.0@3.6.0': {}
+  '@pixiv/types-vrmc-materials-hdr-emissive-multiplier-1.0@3.7.0': {}
 
-  '@pixiv/types-vrmc-materials-mtoon-1.0@3.6.0': {}
+  '@pixiv/types-vrmc-materials-mtoon-1.0@3.7.0': {}
 
-  '@pixiv/types-vrmc-node-constraint-1.0@3.6.0': {}
+  '@pixiv/types-vrmc-node-constraint-1.0@3.7.0': {}
 
-  '@pixiv/types-vrmc-springbone-1.0@3.6.0': {}
+  '@pixiv/types-vrmc-springbone-1.0@3.7.0': {}
 
-  '@pixiv/types-vrmc-springbone-extended-collider-1.0@3.6.0': {}
+  '@pixiv/types-vrmc-springbone-extended-collider-1.0@3.7.0': {}
 
-  '@pixiv/types-vrmc-springbone-limit-1.0@3.6.0': {}
+  '@pixiv/types-vrmc-springbone-limit-1.0@3.7.0': {}
 
-  '@pixiv/types-vrmc-vrm-1.0@3.6.0': {}
+  '@pixiv/types-vrmc-vrm-1.0@3.7.0': {}
 
   '@rolldown/binding-android-arm-eabi@1.5.1':
     optional: true
