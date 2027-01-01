@@ -24,8 +24,9 @@ describe("built-in character packs", () => {
   const cubism = builtinPacks(() => "live2d");
 
   it("can render every supplied persona in Cubism, keeping Iki as a per-character choice", () => {
-    expect(cubism).toHaveLength(9);
-    for (const p of cubism) {
+    const rigged = cubism.filter((p) => p.renderer !== "vrm");
+    expect(rigged).toHaveLength(9);
+    for (const p of rigged) {
       expect(p.renderer).toBe("live2d");
       expect(p.modelUrl).toMatch(/\.model3\.json$/);
       expect(p.personaText).toBe(packs.find(q => q.id === p.id)?.personaText);
@@ -39,7 +40,7 @@ describe("built-in character packs", () => {
     vi.stubGlobal("window", { Live2DCubismCore: {} });
     vi.stubGlobal("localStorage", { getItem: store.get.bind(store), setItem: store.set.bind(store) });
     try {
-      expect(builtinPacks().every(p => p.renderer === "live2d")).toBe(true);
+      expect(builtinPacks().filter(p => p.renderer === "live2d")).toHaveLength(9);
       const reze = cubism.find(p => p.id === "reze")!;
       saveRig(reze, "iki");
       expect(builtinPacks().filter(p => p.renderer === "iki").map(p => p.id)).toEqual(["reze"]);
@@ -51,13 +52,19 @@ describe("built-in character packs", () => {
     }
   });
 
-  it("resolves all nine native characters (Live2D or Iki) and their replaceable slots", () => {
-    expect(packs.map((p) => p.id).sort()).toEqual(["cheng-xiaoshi", "haru", "hiyori", "lu-guang", "makima", "mao", "reze", "rice", "rize"]);
+  it("resolves all eleven native characters (Live2D, Iki or VRM) and their replaceable slots", () => {
+    expect(packs.map((p) => p.id).sort()).toEqual(["cheng-xiaoshi", "haru", "hiyori", "lu-guang", "makima", "mao", "nova", "reze", "rice", "rize", "yuna"]);
     expect(packs.filter((p) => p.importSlot).map((p) => p.id).sort()).toEqual(["cheng-xiaoshi", "lu-guang", "makima", "reze", "rize"]);
     for (const p of packs) {
-      expect(["live2d", "iki"]).toContain(p.renderer);
-      expect(p.modelUrl).toMatch(p.renderer === "iki" ? /\.iki$/ : /\.model3\.json$/);
+      expect(["live2d", "iki", "vrm"]).toContain(p.renderer);
+      expect(p.modelUrl).toMatch({ iki: /\.iki$/, live2d: /\.model3\.json$/, vrm: /\.vrm$/ }[p.renderer]);
     }
+  });
+
+  it("the VRM samples play everyday gestures as their featured moves", () => {
+    const vrm = packs.filter((p) => p.renderer === "vrm");
+    expect(vrm.map((p) => p.id).sort()).toEqual(["nova", "yuna"]);
+    for (const p of vrm) for (const move of p.signatureMotions!) expect(GESTURES, `${p.id} ${move}`).toContain(move);
   });
 
   interface Model {

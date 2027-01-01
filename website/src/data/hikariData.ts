@@ -181,6 +181,7 @@ export const GITHUB_RELEASES_URL = 'https://github.com/JayDev-27/Hikari/releases
 export const NAV = [
   { href: '#desktop', label: 'Desktop' },
   { href: '#cast', label: 'Cast' },
+  { href: '#playground', label: 'Playground' },
   { href: '#voice', label: 'Voice' },
   { href: '#app', label: 'The app' },
   { href: '#open-source', label: 'Open source' },

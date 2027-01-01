@@ -9,6 +9,7 @@ Nothing in this table is committed to git unless marked "committed".
 | Haru (Live2D sample) | same | Free Material License | Credit; < ¥10M; no sample sounds | fetched |
 | VRM1_Constraint_Twist_Sample | github.com/vrm-c/vrm-specification | VRM Public License 1.0 (redistribution + corporate OK) | Credit "(c) 2022 pixiv Inc." | M3 |
 | Seed-san | github.com/vrm-c/vrm-specification | VRM Public License 1.0 | Credit required: "Seed-san model by VirtualCast, Inc." | M3 |
+| VRoid AvatarSample_A and AvatarSample_B (packs `yuna`, `nova`; the two VRM avatars [Project AIRI](https://github.com/moeru-ai/airi) ships) | VRoid Project (pixiv Inc.), downloaded from AIRI's mirror `dist.ayaka.moe`, SHA-256 pinned | [pixiv's conditions for sample models](https://vroid.pixiv.help/hc/en-us/articles/4402394424089): any use, free redistribution and modification; **not CC0** | No credit needed. Never sell the file, relicense it as CC0, build a character-creation service from it, or suggest pixiv endorses Hikari | fetched by `pnpm fetch:assets` |
 | three-vrm-girl (VRM 0.0 sample) | github.com/pixiv/three-vrm (tag v0.6.11, `packages/three-vrm/examples/models/`) | VRoid Hub conditions in the file: everyone may use, redistribute and modify; commercial use allowed; credit not required | None. Used only for local testing of the VRM renderer, never committed | local test only |
 | three.js 0.187.0, @pixiv/three-vrm 3.5.5 | npm | MIT | Keep the licence notices (bundled in the app) | dependency |
 | Hima TTS Nano (`Prahaladha/hima-tts-nano-hi`) | Hugging Face | **`other`, no licence text — all rights reserved** | Do not ship until the author grants a licence | B, prototype only |
@@ -27,3 +28,32 @@ Nothing in this table is committed to git unless marked "committed".
 Makima, Reze, Rize Kamishiro, Lu Guang and Cheng Xiaoshi use AI-generated fan illustrations with separately edited blink and speech frames. The franchise character designs belong to their respective rights holders. Each pack records its visual reference. [Link Click character sheets](https://link-click.jp/1st/character/) · [Chainsaw Man character sheets](https://chainsawman.dog/movie_reze/character/) · [Rize Kamishiro character sheet](https://www.marv.jp/special/tokyoghoul/first/chara_03.html)
 
 The authored runtime models were exported with the MIT-licensed Stretchy Studio MOC3 writer at revision `24a83a2`. [Stretchy Studio exporter](https://github.com/MangoLion/stretchystudio/tree/24a83a27ba43e43e9d2e3de5e33994594e6199c2/src/io/live2d)
+
+## Adapted source code
+
+`apps/desktop/src/memory/importProfile.ts` is adapted from [Project AIRI](https://github.com/moeru-ai/airi),
+`packages/chat-importers/src/profile.ts` at commit `5a324d5`. Its licence:
+
+```text
+MIT License
+
+Copyright (c) 2024-PRESENT Neko Ayaka
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```

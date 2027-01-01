@@ -234,7 +234,7 @@ export function createBlossom(compact: boolean) {
   const material = new THREE.MeshPhysicalMaterial({
     vertexColors: true, color: '#dce8ff', side: THREE.DoubleSide,
     metalness: .015, roughness: .54, clearcoat: .16, clearcoatRoughness: .24,
-    iridescence: compact ? 0 : .06, iridescenceIOR: 1.28, iridescenceThicknessRange: [255, 424],
+    iridescence: compact ? 0 : .06, iridescenceIOR: 1.28, iridescenceThicknessMinimum: 255, iridescenceThicknessMaximum: 424,
     sheen: .54, sheenColor: new THREE.Color('#9daaf3'), sheenRoughness: .52,
     emissive: '#526cb1', emissiveIntensity: .16, bumpMap: texture, bumpScale: .047,
   });
@@ -270,7 +270,7 @@ export function createBlossom(compact: boolean) {
         if (distance < min) { index = i; min = distance; }
       }
       const from = new THREE.Vector3().fromBufferAttribute(petal.geometry.getAttribute('position'), index);
-      const to = new THREE.Vector3().fromBufferAttribute(petal.geometry.morphAttributes.position[0], index);
+      const to = new THREE.Vector3().fromBufferAttribute(petal.geometry.morphAttributes.position![0], index);
       from.z += radius * .32;
       to.z += radius * .32;
       const mesh = new THREE.Mesh(dropletGeometry, dropletMaterial);

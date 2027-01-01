@@ -23,7 +23,7 @@ export function moveLabel(name: string): string {
 export function characterHue(id: string): number {
   // Hand-picked hues for the built-in cast read better than a hash.
   const cast: Record<string, number> = {
-    makima: 8, reze: 280, rize: 300, "cheng-xiaoshi": 215, "lu-guang": 195, hiyori: 340, haru: 30, mao: 260, rice: 45,
+    makima: 8, reze: 280, rize: 300, "cheng-xiaoshi": 215, "lu-guang": 195, hiyori: 340, haru: 30, mao: 260, rice: 45, yuna: 20, nova: 265,
   };
   if (cast[id] !== undefined) return cast[id];
   let h = 0;

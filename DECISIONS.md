@@ -2,6 +2,33 @@
 
 Newest first. "A" = Person A (Body & Desktop), "B" = Person B (Brain & Voice).
 
+## 2027-01-02 — Two VRoid sample characters, and a playground on the website (A)
+
+- **Models:** AIRI ships four preset models. Hiyori (Pro and Free) was already here; the other two, VRoid's
+  `AvatarSample_A` and `AvatarSample_B`, are now **Yuna** and **Nova**, our first bundled VRM packs. pixiv allows free use
+  and redistribution but not selling the files, so `fetch:assets` downloads them (27 MB each, SHA-256 pinned) and git holds
+  only our persona, portrait and settings. Terms in `docs/LICENSES.md`.
+- **Playground:** the website runs the app's own Iki renderer and lip-sync engine from `apps/desktop/src`, not a copy, so it
+  can't drift. `website/vite.config.ts` resolves that code's packages from the website's install. Nothing heavy loads until
+  the visitor asks (then ~40 kB of gzipped JS plus one 3–6 MB rig). The VRMs are too big for a web page and stay app-only.
+- **Voice there:** the browser's on-device voices only (`localService`), because others send the text to a server. Without
+  one, only the lips move. Browsers give no phonemes, so mouth shapes come from the spelling, re-synced at each word.
+
+## 2027-01-01 — Shared memories and import from other AI apps, after Project AIRI (A+B)
+
+- **What we took from [AIRI](https://github.com/moeru-ai/airi) (MIT, read at `5a324d5`):** memories every character
+  knows, and moving what another assistant knows about you with a prompt and its pasted reply. AIRI is a Vue/Electron
+  app, so nothing is merged wholesale; the reply reader is adapted from its `chat-importers` (`docs/LICENSES.md`).
+- **Storage:** shared memories use the reserved namespace `@shared`. The protocol's `namespace` is a free string, so
+  there is no protocol change and no database migration. Pack ids can't contain `@`.
+- **Who shares:** only the user, in the Memories window. AIRI lets a character ask; here extraction never creates a
+  shared memory, but it may correct one, and the correction stays shared. What she says about herself is never shared.
+- **Import:** nothing is fetched. The user pastes the reply, ticks what to keep, and the items go through
+  `memory.upsert`. Ids are derived from the text, so a second import of the same reply adds nothing. Importance stays
+  below 0.9, the level the core recalls with every message. "Instructions" and the other assistant's persona are left
+  out on purpose: they would compete with the character's own persona.
+- **Not taken:** chat-history import (Hikari has no store for old chats), recipes, games, mobile and cloud sync.
+
 ## 2026-12-29 — Semantic memory embeddings: EmbeddingGemma via loopback Ollama (B)
 
 - **Model chosen:** `embeddinggemma` (Google EmbeddingGemma, `gemma3` architecture, 307.58M parameters, BF16,

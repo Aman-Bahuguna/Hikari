@@ -15,6 +15,8 @@ export const kindLabel: Record<MemoryKind, string> = { fact: "Fact", episode: "E
 
 /** Namespace picker value meaning "every character" (the query then has no namespace). */
 export const ALL_CHARACTERS = "*";
+/** Namespace of memories every character knows (the core's `SHARED`, memory/store.py). */
+export const SHARED = "@shared";
 export const PAGE_SIZE = 40;
 /** Typing pause before a search is sent. */
 export const SEARCH_DEBOUNCE_MS = 250;
