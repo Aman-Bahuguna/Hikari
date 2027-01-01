@@ -70,25 +70,46 @@ LEXICON: dict[str, tuple[float, float]] = {
 
 NEGATIONS = frozenset("not no never dont don't isn't wasn't nahi nahin na mat नहीं ना मत".split())
 
+# A negation reaches only as far as the clause it sits in: "No, I love it" answers a question with "No", it doesn't
+# turn the love around. A comma, a dash, a full stop or any other sentence punctuation closes the clause.
+_CLAUSE_BREAK = re.compile(r"[,;:.!?…।—–\n]+")
+
+# "no thanks" declines an offer: it's a phrase of its own, so its "no" doesn't turn the gratitude into sorrow.
+DECLINE_WORDS = frozenset("thanks thank thankyou shukriya dhanyavad शुक्रिया धन्यवाद".split())
+
 
 def _is_negation(word: str) -> bool:
     return word in NEGATIONS or word.endswith("n't")
 
 
+def _clauses(text: str) -> list[list[str]]:
+    """The words of a message, grouped by clause, so a negation can't reach across a comma or a full stop."""
+    return [words for part in _CLAUSE_BREAK.split(text) if (words := _WORDS.findall(part))]
+
+
+def _negations(words: list[str]) -> list[bool]:
+    """Which words carry a negation. The "no" of "no thanks" declines an offer, so it turns nothing around."""
+    return [_is_negation(w) and not (i + 1 < len(words) and words[i + 1] in DECLINE_WORDS) for i, w in enumerate(words)]
+
+
 def sentiment(text: str) -> tuple[float, float] | None:
     """Weighted (valence, arousal) nudge of the words in a message, or None when nothing in it carries feeling.
 
-    A negation just before or after a word flips it ("not happy", "khush nahi"), and unhappy words weigh double: in
-    "I'm sad, my best friend moved away" the sadness is the message."""
-    words = _WORDS.findall(text.lower().replace("’", "'"))
+    A negation just before or after a word flips it ("not happy", "khush nahi"), but never across a comma or the end of
+    a sentence ("No, I'm sad" is sad). Unhappy words weigh double: in "I'm sad, my best friend moved away" the sadness
+    is the message."""
     hits: list[tuple[float, float, float]] = []
-    for i, w in enumerate(words):
-        if w not in LEXICON:
-            continue
-        v, a = LEXICON[w]
-        if any(_is_negation(tok) for tok in words[max(0, i - 2) : i + 2]):
-            v = -v * 0.8
-        hits.append((v, a, 2.0 if v < 0 else 1.0))
+    for words in _clauses(text.lower().replace("’", "'")):
+        negations = _negations(words)
+        for i, w in enumerate(words):
+            if w not in LEXICON:
+                continue
+            if w in DECLINE_WORDS and i > 0 and _is_negation(words[i - 1]):
+                continue  # "no thanks" is a polite decline: it carries no feeling either way
+            v, a = LEXICON[w]
+            if any(negations[max(0, i - 2) : i + 2]):
+                v = -v * 0.8
+            hits.append((v, a, 2.0 if v < 0 else 1.0))
     if not hits:
         return None
     total = sum(h[2] for h in hits)

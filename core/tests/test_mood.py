@@ -189,6 +189,29 @@ def test_contraction_and_existing_negations():
     assert sentiment("खुश नहीं")[0] < 0
 
 
+def test_a_no_that_answers_a_question_does_not_turn_the_feeling_around():
+    from hikari_core.mood import infer_emotion
+
+    # A "no" before a comma or a full stop answers something; it isn't a negation of the words after it (issue #199).
+    assert sentiment("No, I love it")[0] > 0
+    assert sentiment("No, that's great")[0] > 0
+    assert sentiment("nahi, mast hai")[0] > 0
+    assert sentiment("No, I'm sad")[0] < 0
+    assert sentiment("oh no, sorry")[0] < 0
+    assert sentiment("No. I love it")[0] > 0  # the end of a sentence closes it just like a comma
+    assert infer_emotion("No, I love it")[0] in ("joy", "fun")
+    assert infer_emotion("No, I'm sad")[0] == "sorrow"
+    assert infer_emotion("oh no, sorry")[0] == "sorrow"
+
+
+def test_no_thanks_is_a_phrase_of_its_own():
+    assert sentiment("no thanks") is None  # a polite decline carries no feeling either way
+    assert sentiment("no thank you") is None
+    assert sentiment("he said no thanks and left") is None
+    assert sentiment("No, thank you")[0] > 0  # after a comma it's the gratitude that's left
+    assert sentiment("no thanks, I'm sad")[0] < 0  # the rest of the message still counts
+
+
 def test_reply_without_cues_still_shows_an_emotion_and_no_emoji(assert_valid):
     from hikari_core.server import create_app
 
