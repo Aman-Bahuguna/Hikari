@@ -210,6 +210,18 @@ def test_no_thanks_is_a_phrase_of_its_own():
     assert sentiment("he said no thanks and left") is None
     assert sentiment("No, thank you")[0] > 0  # after a comma it's the gratitude that's left
     assert sentiment("no thanks, I'm sad")[0] < 0  # the rest of the message still counts
+    # dropping the gratitude must not drop a negation that belongs to the word in front of it
+    assert sentiment("khush nahi thanks")[0] < 0
+    assert sentiment("खुश नहीं धन्यवाद")[0] < 0
+
+
+def test_a_line_break_is_a_space_not_the_end_of_a_thought():
+    from hikari_core.mood import infer_emotion
+
+    assert sentiment("not\nhappy")[0] < 0  # a wrapped line still reads as "not happy"
+    assert sentiment("I don't\nlove this")[0] < 0
+    assert sentiment("No,\nI love it")[0] > 0  # a comma before the break still closes the clause
+    assert infer_emotion("not\nhappy")[0] == "sorrow"
 
 
 def test_reply_without_cues_still_shows_an_emotion_and_no_emoji(assert_valid):

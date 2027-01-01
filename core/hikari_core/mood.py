@@ -71,10 +71,12 @@ LEXICON: dict[str, tuple[float, float]] = {
 NEGATIONS = frozenset("not no never dont don't isn't wasn't nahi nahin na mat नहीं ना मत".split())
 
 # A negation reaches only as far as the clause it sits in: "No, I love it" answers a question with "No", it doesn't
-# turn the love around. A comma, a dash, a full stop or any other sentence punctuation closes the clause.
-_CLAUSE_BREAK = re.compile(r"[,;:.!?…।—–\n]+")
+# turn the love around. A comma, a dash, a full stop or any other sentence punctuation closes the clause. A line break
+# doesn't: a wrapped line splits "not happy" in two without ending a thought.
+_CLAUSE_BREAK = re.compile(r"[,;:.!?…।—–]+")
 
-# "no thanks" declines an offer: it's a phrase of its own, so its "no" doesn't turn the gratitude into sorrow.
+# "no thanks" declines an offer, so the gratitude carries no feeling. Only that word is dropped: the same "no" still
+# negates the feeling in front of it, and "khush nahi thanks" stays unhappy.
 DECLINE_WORDS = frozenset("thanks thank thankyou shukriya dhanyavad शुक्रिया धन्यवाद".split())
 
 
@@ -87,11 +89,6 @@ def _clauses(text: str) -> list[list[str]]:
     return [words for part in _CLAUSE_BREAK.split(text) if (words := _WORDS.findall(part))]
 
 
-def _negations(words: list[str]) -> list[bool]:
-    """Which words carry a negation. The "no" of "no thanks" declines an offer, so it turns nothing around."""
-    return [_is_negation(w) and not (i + 1 < len(words) and words[i + 1] in DECLINE_WORDS) for i, w in enumerate(words)]
-
-
 def sentiment(text: str) -> tuple[float, float] | None:
     """Weighted (valence, arousal) nudge of the words in a message, or None when nothing in it carries feeling.
 
@@ -100,14 +97,13 @@ def sentiment(text: str) -> tuple[float, float] | None:
     is the message."""
     hits: list[tuple[float, float, float]] = []
     for words in _clauses(text.lower().replace("’", "'")):
-        negations = _negations(words)
         for i, w in enumerate(words):
             if w not in LEXICON:
                 continue
             if w in DECLINE_WORDS and i > 0 and _is_negation(words[i - 1]):
                 continue  # "no thanks" is a polite decline: it carries no feeling either way
             v, a = LEXICON[w]
-            if any(negations[max(0, i - 2) : i + 2]):
+            if any(_is_negation(tok) for tok in words[max(0, i - 2) : i + 2]):
                 v = -v * 0.8
             hits.append((v, a, 2.0 if v < 0 else 1.0))
     if not hits:
