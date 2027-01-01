@@ -11,6 +11,7 @@ from typing import Protocol
 
 import numpy as np
 
+from ..memory.store import SHARED
 from .commands import HELP, VOICE_ARGS, Pack, load_packs, parse_command
 from .core_client import CoreClient, CoreError
 from .voice import VoiceUnavailable, decode_voice, encode_voice
@@ -259,7 +260,10 @@ class Relay:
         for number, item in enumerate(items, 1):
             text = str(item.get("text") or "").strip()
             picks[number] = (item["id"], text)
-            meta = ", ".join(part for part in (str(item.get("kind") or ""), short_date(item.get("updatedAt"))) if part)
+            shared = "shared with everyone" if item.get("namespace") == SHARED else ""
+            meta = ", ".join(
+                part for part in (str(item.get("kind") or ""), shared, short_date(item.get("updatedAt"))) if part
+            )
             lines.append(f"{number}. {text}" + (f" — {meta}" if meta else ""))
         if total > len(picks):
             lines.append(f"Showing {len(picks)} of {total}. Search with /memories <words>.")

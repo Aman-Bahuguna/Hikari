@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from ..prompt import APP_NAME
-from .store import MemoryStore, contained, differs_in_detail, similarity
+from .store import SHARED, MemoryStore, contained, differs_in_detail, similarity
 
 log = logging.getLogger("hikari.memory")
 
@@ -120,7 +120,8 @@ def apply_ops(
     store: MemoryStore, namespace: str, ops: list[Op], source_turn_id: str | None = None, name: str | None = None
 ) -> list[str]:
     """Write the operations; returns a short log of what changed. A new memory that repeats a current one is
-    skipped (or, when it says more, replaces it). One that changes a number or a name replaces the old one."""
+    skipped (or, when it says more, replaces it). One that changes a number or a name replaces the old one.
+    A replaced shared memory stays shared, so a corrected fact reaches every character."""
     done: list[str] = []
     # Updates first, so an add that only repeats an update's new text is seen as already known.
     for op in sorted(ops, key=lambda o: o.op != "update"):
@@ -129,23 +130,24 @@ def apply_ops(
             continue
         if op.op == "update" and op.id:
             old = store.get(op.id)
-            if not old or old.namespace != namespace or old.valid_to is not None:
+            if not old or old.namespace not in (namespace, SHARED) or old.valid_to is not None:
                 continue
-            new = store.supersede(op.id, namespace, op.text, old.kind, op.importance, source_turn_id)
+            new = store.supersede(op.id, old.namespace, op.text, old.kind, op.importance, source_turn_id)
             done.append(f"updated {op.id} → {new.id}: {op.text}")
             continue
-        near = store.search(op.text, namespace=namespace, k=3, touch=False)
+        # A "self" memory is about this character, and a shared one never is, so those may not take up the three places.
+        near = store.search(op.text, namespace=namespace, k=3, touch=False, shared=op.kind != "self")
         if any(contained(op.text, m.text, at_least=1.0) for m in near):
             continue  # every word of it is already in a memory ("lives in Pune" ⊂ "moved from Delhi, lives in Pune")
         changed = [m for m in near if m.kind == op.kind and differs_in_detail(op.text, m.text)]
         if changed:  # the plan moved from the 12th to the 14th: the old date is no longer true
-            new = store.supersede(changed[0].id, namespace, op.text, op.kind, op.importance, source_turn_id)
+            new = store.supersede(changed[0].id, changed[0].namespace, op.text, op.kind, op.importance, source_turn_id)
             done.append(f"updated {changed[0].id} → {new.id}: {op.text}")
             continue
         twins = [m for m in near if similarity(m.text, op.text) >= DUPLICATE]
         if twins:
             if len(op.text) > len(twins[0].text):
-                store.supersede(twins[0].id, namespace, op.text, op.kind, op.importance, source_turn_id)
+                store.supersede(twins[0].id, twins[0].namespace, op.text, op.kind, op.importance, source_turn_id)
                 done.append(f"refined {twins[0].id}: {op.text}")
             continue
         m = store.add(namespace, op.kind, op.text, op.importance, source_turn_id=source_turn_id)
