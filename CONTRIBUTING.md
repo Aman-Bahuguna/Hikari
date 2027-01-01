@@ -18,7 +18,7 @@ Start with [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the big picture an
 
 ## Set up your machine
 
-You'll need macOS 13 or later on Apple Silicon, Xcode Command Line Tools, Node 24, pnpm 12 and Rust 1.100 or later (via [rustup](https://rustup.rs)).
+You'll need macOS 13 or later on Apple Silicon, Xcode Command Line Tools, Node 24, pnpm 12, Rust 1.100 or later (via [rustup](https://rustup.rs)), and [uv](https://docs.astral.sh/uv/) for the Python core. The README's [Quick start](README.md#quick-start) has the install commands.
 
 ```bash
 git clone https://github.com/<your-username>/Hikari.git
@@ -70,7 +70,7 @@ cargo clippy --all-targets --manifest-path apps/desktop/src-tauri/Cargo.toml -- 
 
 ## Open a pull request
 
-1. Push your branch and open a pull request against `main`.
+1. Push your branch and open a pull request against `main`. Start its title with a type, for example `fix(core): …` or `docs: …`; a check looks for it.
 2. Fill in the template: what changed, the issue it closes (`Closes #123`), and how you verified it.
 3. For anything visible on screen, attach a screenshot or a short recording.
 4. A maintainer or mentor reviews it. Expect questions and requests for changes; that's a normal part of review, not a rejection.

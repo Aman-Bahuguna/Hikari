@@ -30,7 +30,31 @@ She stands beside your windows, talks with you in English, हिंदी and H
 
 ## Quick start
 
-You’ll need macOS 13 or later on Apple Silicon, Xcode Command Line Tools, Node 24, pnpm 12, and Rust 1.100 or later. The Rust checks pin 1.100. [Rustup](https://rustup.rs) · [CI configuration](.github/workflows/rust.yml)
+You’ll need macOS 13 or later on Apple Silicon, Xcode Command Line Tools, Node 24, pnpm 12, Rust 1.100 or later, and [uv](https://docs.astral.sh/uv/) for the Python core. The Rust checks pin 1.100. [Rustup](https://rustup.rs) · [CI configuration](.github/workflows/rust.yml)
+
+<details>
+<summary><b>Install these tools</b></summary>
+
+With [Homebrew](https://brew.sh):
+
+```bash
+xcode-select --install
+
+# Node 24. Homebrew doesn't add it to your PATH by itself; put the export in ~/.zshrc to keep it.
+brew install node@24
+export PATH="$(brew --prefix node@24)/bin:$PATH"
+
+npm install -g pnpm@12
+brew install uv
+
+# Rust
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+source "$HOME/.cargo/env"
+```
+
+Without Homebrew, install Node 24 from [nodejs.org](https://nodejs.org/) and uv from [its install page](https://docs.astral.sh/uv/getting-started/installation/).
+
+</details>
 
 ```bash
 git clone https://github.com/JayDev-27/Hikari.git
