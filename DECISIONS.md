@@ -55,7 +55,7 @@ Newest first. "A" = Person A (Body & Desktop), "B" = Person B (Brain & Voice).
 ## 2026-12-27 — TypeScript 7 for `tsc`, TypeScript 6 for ESLint
 
 - `typescript-eslint` needs the TypeScript 6 compiler API and exits on 7.x (stable support is tracked in
-  typescript-eslint/typescript-eslint#13457). `apps/desktop` installs both, as the TypeScript 7 announcement suggests:
+  typescript-eslint/typescript-eslint#13457). `apps/desktop` and, since 2027-01-02, `website` install both, as the TypeScript 7 announcement suggests:
   `@typescript/native` is TypeScript 7 and provides `tsc`; `typescript` is an alias of `@typescript/typescript6`,
   which only tools that import the API use.
 - **Undo it** (one plain `typescript` dependency) once `typescript-eslint`'s peer range includes 7.x.
