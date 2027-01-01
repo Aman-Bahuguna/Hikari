@@ -15,7 +15,11 @@
     "noUnusedLocals": true,
     "noUnusedParameters": true,
     "noFallthroughCasesInSwitch": true,
-    "noUncheckedSideEffectImports": true
+    "noUncheckedSideEffectImports": true,
+    "paths": {
+      "@hikari/protocol": ["../packages/protocol/src/index.ts"],
+      "@ikijs/*": ["./node_modules/@ikijs/*"]
+    }
   },
   "include": ["src"]
 }
