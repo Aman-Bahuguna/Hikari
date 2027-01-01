@@ -17,8 +17,8 @@ importers:
         specifier: 0.13.0
         version: 0.13.0
       '@ikijs/format':
-        specifier: 0.15.0
-        version: 0.15.0
+        specifier: 0.18.0
+        version: 0.18.0
       '@pixiv/three-vrm':
         specifier: 3.6.0
         version: 3.6.0(three@0.187.0)
@@ -256,8 +256,8 @@ packages:
   '@ikijs/format@0.12.0':
     resolution: {integrity: sha512-jXYo0qez2Mekxbf4xKcLhDptOinAU9fsV3G9Sk5kKdvDmuHAImj+FhmArGgkx5kBt7zjNuwQa0QHJIIKWAz0MA==}
 
-  '@ikijs/format@0.15.0':
-    resolution: {integrity: sha512-5zx7cmnBy7/6OQ2XC/T6VrCZX71bqmNAU4EK5MSoKZNnZoAPTHonbVK/wygM3QAPv0/cWDhNx/jlM+XpbCmeDw==}
+  '@ikijs/format@0.18.0':
+    resolution: {integrity: sha512-c9T/eXy8AKam3DWntq8rwKzFI2DK+GSwXN/xH/a/fDsj2CWefw+doMAmUA5PAEb6MsWrf6yrtkyNTNkpCQ4ydQ==}
 
   '@isaacs/nonrecursive-glob-match@1.1.14':
     resolution: {integrity: sha512-eqjzNmPw1AyLqUOgS+CPLPCYk05vmZ1yXZeUg+Mv0Fg2YTCtPWVT87/Mf9Ybmhdvp4MSpUQofsme45w6pj+p9Q==}
@@ -1691,7 +1691,7 @@ snapshots:
 
   '@ikijs/format@0.12.0': {}
 
-  '@ikijs/format@0.15.0': {}
+  '@ikijs/format@0.18.0': {}
 
   '@isaacs/nonrecursive-glob-match@1.1.14': {}
 
