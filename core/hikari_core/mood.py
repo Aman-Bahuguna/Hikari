@@ -76,8 +76,8 @@ NEGATIONS = frozenset("not no never dont don't isn't wasn't nahi nahin na mat �
 # parenthetical comma ("I'm not, however, happy"), which the issue asks us to stop the negation at.
 _CLAUSE_BREAK = re.compile(r"[,;:!?।—–]+|(?<!\.)\.(?!\.)")
 
-# "no thanks" declines an offer, so the gratitude carries no feeling. Only that word is dropped: the same "no" still
-# negates the feeling in front of it, and "khush nahi thanks" stays unhappy.
+# "no thanks" declines an offer, so the gratitude carries no feeling. The "no" of that phrase is spent on the offer: it
+# negates a feeling in front of it ("khush nahi thanks" stays unhappy) but never the words after it.
 DECLINE_WORDS = frozenset("thanks thank thankyou shukriya dhanyavad शुक्रिया धन्यवाद".split())
 
 
@@ -88,6 +88,17 @@ def _is_negation(word: str) -> bool:
 def _clauses(text: str) -> list[list[str]]:
     """The words of a message, grouped by clause, so a negation can't reach across a comma or a full stop."""
     return [words for part in _CLAUSE_BREAK.split(text) if (words := _WORDS.findall(part))]
+
+
+def _is_negated(words: list[str], i: int) -> bool:
+    """Whether a negation in the two words before or the one after word `i` flips it."""
+    for j in range(max(0, i - 2), min(len(words), i + 2)):
+        if not _is_negation(words[j]):
+            continue
+        if j < i and j + 1 < len(words) and words[j + 1] in DECLINE_WORDS:
+            continue  # a decline's "no" ("no thanks happy…") has already had its say
+        return True
+    return False
 
 
 def sentiment(text: str) -> tuple[float, float] | None:
@@ -104,7 +115,7 @@ def sentiment(text: str) -> tuple[float, float] | None:
             if w in DECLINE_WORDS and i > 0 and _is_negation(words[i - 1]):
                 continue  # "no thanks" is a polite decline: it carries no feeling either way
             v, a = LEXICON[w]
-            if any(_is_negation(tok) for tok in words[max(0, i - 2) : i + 2]):
+            if _is_negated(words, i):
                 v = -v * 0.8
             hits.append((v, a, 2.0 if v < 0 else 1.0))
     if not hits:

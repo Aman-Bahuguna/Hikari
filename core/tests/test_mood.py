@@ -210,7 +210,9 @@ def test_no_thanks_is_a_phrase_of_its_own():
     assert sentiment("he said no thanks and left") is None
     assert sentiment("No, thank you")[0] > 0  # after a comma it's the gratitude that's left
     assert sentiment("no thanks, I'm sad")[0] < 0  # the rest of the message still counts
-    # dropping the gratitude must not drop a negation that belongs to the word in front of it
+    # the decline's "no" is spent on the offer: it doesn't reach forward …
+    assert sentiment("no thanks happy with what I have")[0] > 0
+    # … but it still negates a feeling in front of it
     assert sentiment("khush nahi thanks")[0] < 0
     assert sentiment("खुश नहीं धन्यवाद")[0] < 0
 
