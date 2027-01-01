@@ -71,9 +71,10 @@ LEXICON: dict[str, tuple[float, float]] = {
 NEGATIONS = frozenset("not no never dont don't isn't wasn't nahi nahin na mat नहीं ना मत".split())
 
 # A negation reaches only as far as the clause it sits in: "No, I love it" answers a question with "No", it doesn't
-# turn the love around. A comma, a dash, a full stop or any other sentence punctuation closes the clause. A line break
-# doesn't: a wrapped line splits "not happy" in two without ending a thought.
-_CLAUSE_BREAK = re.compile(r"[,;:.!?…।—–]+")
+# turn the love around. A comma, a full stop, "?" or "!", a danda and a dash all close the clause; a line break and a
+# trailing-off "…" are only pauses, so "not\nhappy" and "not… happy" still read as "not happy". The one cost is a
+# parenthetical comma ("I'm not, however, happy"), which the issue asks us to stop the negation at.
+_CLAUSE_BREAK = re.compile(r"[,;:!?।—–]+|(?<!\.)\.(?!\.)")
 
 # "no thanks" declines an offer, so the gratitude carries no feeling. Only that word is dropped: the same "no" still
 # negates the feeling in front of it, and "khush nahi thanks" stays unhappy.
