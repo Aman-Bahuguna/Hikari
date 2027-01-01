@@ -1,4 +1,5 @@
 import type { MemoryItem, MemoryQuery, MessageType, PayloadMap } from "@hikari/protocol";
+import { SHARED } from "./query";
 
 /**
  * DEV browser preview only: a stand-in for the core's memory service, so the Memories window can be tried without
@@ -71,7 +72,7 @@ export class FakeMemoryCore {
   query(q: MemoryQuery): PayloadMap["memory.results"] {
     const needle = q.q?.toLowerCase();
     const hits = this.items
-      .filter((i) => (!q.kind || i.kind === q.kind) && (!q.namespace || i.namespace === q.namespace) && (!needle || i.text.toLowerCase().includes(needle)))
+      .filter((i) => (!q.kind || i.kind === q.kind) && (!q.namespace || i.namespace === q.namespace || i.namespace === SHARED) && (!needle || i.text.toLowerCase().includes(needle)))
       .sort((a, b) => (b.updatedAt ?? b.createdAt ?? 0) - (a.updatedAt ?? a.createdAt ?? 0) || a.id.localeCompare(b.id));
     const offset = q.offset ?? 0;
     return { items: hits.slice(offset, offset + (q.limit ?? 40)), total: hits.length };

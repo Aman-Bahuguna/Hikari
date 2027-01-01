@@ -236,6 +236,9 @@ The core remembers things about the user between conversations, per character, i
   Waiting matters: Ollama keeps one prompt cache, so extracting right after a reply would evict the next turn's
   primed prefix. A turn that starts meanwhile cancels the pass; the exchanges wait for the next pause. The core
   primes the LLM again afterwards.
+- **Shared memories:** the namespace `@shared` holds what every character knows. A query or recall for one character
+  includes them; a query for `@shared` returns only them. Only the user adds one (the Memories window's share button
+  or its import). When a conversation corrects a shared fact, the new text stays shared. `self` memories can't be shared.
 - **Memories window:** `memory.query` (list or search, paging, kind and character filters, `total`),
   `memory.upsert` (edit or add) and `memory.delete` work; failures come back as `error memory.<op>_failed`.
 

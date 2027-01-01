@@ -7,10 +7,12 @@ import { characterHue, initials } from "../studio/format";
 import { IconCheck, IconSearch, IconTrash, IconWarn } from "../studio/icons";
 import { useHerPhoto } from "../settings/profilePhoto";
 import { usePanelLink } from "./link";
-import { ALL_CHARACTERS, KINDS, PAGE_SIZE, SEARCH_DEBOUNCE_MS, buildQuery, debounce, kindLabel, type KindFilter } from "./query";
+import { ALL_CHARACTERS, KINDS, PAGE_SIZE, SHARED, SEARCH_DEBOUNCE_MS, buildQuery, debounce, kindLabel, type KindFilter } from "./query";
 import { cleanItems, hasMore, initialMemState, isPending, loadingState, memoryErrorKind, memReducer, visibleItems, visibleTotal, type MemOp } from "./store";
 import { confidenceLabel, countLabel, editedItem, importanceBars, importanceLabel, memoryDate } from "./format";
 import { FakeMemoryCore } from "./devCore";
+import { ImportSheet } from "./ImportSheet";
+import { importedItems, type ProfileFact } from "./importProfile";
 import "../ui/tokens.css";
 import "../studio/studio.css";
 import "./memory.css";
@@ -51,7 +53,7 @@ export function Memory() {
   const { send, connected } = link;
   const activeId = useActiveCharacter();
   const packs = useMemo(() => builtinPacks().sort((a, b) => a.displayName.localeCompare(b.displayName)), []);
-  const nameOf = useCallback((id?: string) => packs.find((p) => p.id === id)?.displayName ?? id ?? "", [packs]);
+  const nameOf = useCallback((id?: string) => (id === SHARED ? "Everyone" : undefined) ?? packs.find((p) => p.id === id)?.displayName ?? id ?? "", [packs]);
   const now = useNow();
 
   const [nsPick, setNsPick] = useState<string | null>(null);
@@ -70,6 +72,9 @@ export function Memory() {
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const [editing, setEditing] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<string[] | null>(null);
+  const [importing, setImporting] = useState(false);
+  /** An import on its way: `check` is the query whose answer proves the core has handled every item. */
+  const importRun = useRef<{ count: number; failed: number; check?: string } | null>(null);
   const [toasts, setToasts] = useState<Toast[]>([]);
   const listEl = useRef<HTMLDivElement>(null);
   const sentinel = useRef<HTMLDivElement>(null);
@@ -94,6 +99,7 @@ export function Memory() {
       dispatch({ type: "query", id, seq: s, gen: gen.current, offset, limit });
       send("memory.query", buildQuery({ ...filter, offset, limit }), { id })
         .catch(() => dispatch({ type: "queryFailed", replyTo: id }));
+      return id;
     },
     [filter, send],
   );
@@ -105,6 +111,7 @@ export function Memory() {
     if (!connected) {
       lastAsked.current = null;
       dispatch({ type: "offline" });
+      importRun.current = null;
       return;
     }
     const key = JSON.stringify(filter);
@@ -119,10 +126,22 @@ export function Memory() {
         if (e.type === "memory.results") {
           const r = e.payload as MemoryResults;
           dispatch({ type: "results", replyTo: e.replyTo, items: cleanItems(r.items), total: typeof r.total === "number" ? r.total : undefined });
+          const run = importRun.current;
+          if (run?.check && (!e.replyTo || e.replyTo === run.check)) {
+            importRun.current = null;
+            const saved = run.count - run.failed;
+            if (run.failed) toast({ kind: "error", title: `Couldn't save ${run.failed} of ${run.count} memories.` });
+            else toast({ kind: "ok", title: saved === 1 ? "Remembered 1 thing." : `Remembered ${saved} things.`, detail: "Every character knows now." });
+            if (saved) setNsPick(SHARED);
+          }
           return;
         }
         const err = e.payload as ErrorInfo;
         const what = memoryErrorKind(err.code);
+        if (what === "upsert" && importRun.current && (!e.replyTo || e.replyTo.startsWith("memory-import-"))) {
+          importRun.current.failed++;
+          return;
+        }
         if (what === "query") dispatch({ type: "queryFailed", replyTo: e.replyTo });
         else if (what === "upsert" || what === "delete") {
           dispatch({ type: "opFailed", opKind: what === "upsert" ? "edit" : "delete" });
@@ -164,6 +183,29 @@ export function Memory() {
     runOp({ opId: ++opIds.current, seq: ++seq.current, kind: "edit", item: next, prev: item }, send("memory.upsert", next), "Couldn't save your edit, so it was put back.");
   };
 
+  /** Share with every character, or keep to the one whose list this is. */
+  const keeper = namespace === ALL_CHARACTERS || namespace === SHARED ? activeId : namespace;
+  const toggleShared = (item: MemoryItem) => {
+    const next = { ...item, namespace: item.namespace === SHARED ? keeper : SHARED };
+    runOp({ opId: ++opIds.current, seq: ++seq.current, kind: "edit", item: next, prev: item }, send("memory.upsert", next), "Couldn't change who knows that, so it was put back.");
+  };
+
+  const importFacts = async (facts: ProfileFact[]) => {
+    setImporting(false);
+    const run: NonNullable<typeof importRun.current> = { count: facts.length, failed: 0 };
+    importRun.current = run;
+    try {
+      for (const item of importedItems(facts, wallClock())) {
+        await send("memory.upsert", item, { id: `memory-import-${globalThis.crypto.randomUUID()}` });
+      }
+      run.check = refresh();
+    } catch (e) {
+      importRun.current = null;
+      refresh();
+      toast({ kind: "error", title: "The import stopped before it finished. You can run it again.", detail: String(e) });
+    }
+  };
+
   const forget = (ids: string[]) => {
     setConfirm(null);
     setSelected((s) => new Set([...s].filter((id) => !ids.includes(id))));
@@ -184,6 +226,7 @@ export function Memory() {
   // Keyboard: ⌘F search, ⌘A select all, ⌫ delete selection, Esc clears.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (importing) return;
       const typing = (e.target as HTMLElement)?.closest?.("input, textarea, select");
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "f") {
         e.preventDefault();
@@ -205,8 +248,10 @@ export function Memory() {
 
   const kindInfo = KINDS.find((k) => k.id === kind)!;
   const allChars = namespace === ALL_CHARACTERS;
+  const shared = namespace === SHARED;
   const who = allChars ? "Hikari" : nameOf(namespace);
-  const hue = { "--hue": characterHue(allChars ? "hikari" : namespace) } as CSSProperties;
+  const forgetter = confirm?.some((id) => items.find((i) => i.id === id)?.namespace === SHARED) ? "Every character" : who;
+  const hue = { "--hue": characterHue(allChars || shared ? "hikari" : namespace) } as CSSProperties;
 
   let body: ReactNode;
   if (!connected) {
@@ -231,8 +276,10 @@ export function Memory() {
         <button className="st-btn" onClick={() => { setText(""); search.cancel(); setQ(""); }}>Clear Search</button>
       </Empty>
     ) : (
-      <Empty icon={<KindIcon kind={kind} />} title={kind === "all" ? `${who} hasn't remembered anything yet` : `No ${kindInfo.label.toLowerCase()} yet`}>
-        Talk for a while and what matters will show up here.
+      <Empty icon={<KindIcon kind={kind} />} title={shared ? "Nothing shared yet" : kind === "all" ? `${who} hasn't remembered anything yet` : `No ${kindInfo.label.toLowerCase()} yet`}>
+        {shared
+          ? "Share a memory from a character's list, or import what another AI app knows about you."
+          : "Talk for a while and what matters will show up here."}
       </Empty>
     );
   } else {
@@ -245,7 +292,7 @@ export function Memory() {
               item={it}
               now={now}
               showKind={kind === "all"}
-              showWho={allChars ? nameOf(it.namespace) : undefined}
+              showWho={allChars || (!shared && it.namespace === SHARED) ? nameOf(it.namespace) : undefined}
               selected={selected.has(it.id)}
               anySelected={picked.length > 0}
               pending={isPending(state, it.id)}
@@ -255,6 +302,8 @@ export function Memory() {
               onCancel={() => setEditing(null)}
               onSave={(t) => saveEdit(it, t)}
               onDelete={() => setConfirm([it.id])}
+              keeper={nameOf(keeper)}
+              onShare={it.kind === "self" ? undefined : () => toggleShared(it)}
             />
           ))}
         </ul>
@@ -268,15 +317,16 @@ export function Memory() {
       {unifiedTitlebar() && <div className="st-titlebar" data-tauri-drag-region />}
       <aside className="st-sidebar">
         <label className="mm-who" title="Whose memories to show">
-          {allChars ? <span className="mm-avatar mm-avatar-all" aria-hidden="true"><IconPeople /></span> : <Avatar id={namespace} name={who} active={namespace === activeId} />}
+          {allChars || shared ? <span className="mm-avatar mm-avatar-all" aria-hidden="true"><IconPeople /></span> : <Avatar id={namespace} name={who} active={namespace === activeId} />}
           <span className="st-row-text">
             <span className="st-row-name">{allChars ? "All Characters" : who}</span>
-            <span className="st-row-sub">{allChars ? "Everyone's memories" : namespace === activeId ? "On your desktop" : "Character"}</span>
+            <span className="st-row-sub">{allChars ? "Everyone's memories" : shared ? "Shared memories" : namespace === activeId ? "On your desktop" : "Character"}</span>
           </span>
           <svg className="mm-updown" width="9" height="14" viewBox="0 0 9 14" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m1.5 5 3-3 3 3M1.5 9l3 3 3-3" /></svg>
           <select value={namespace} onChange={(e) => setNsPick(e.target.value)} aria-label="Character">
             <option value={activeId}>{nameOf(activeId)} (on your desktop)</option>
             <option value={ALL_CHARACTERS}>All Characters</option>
+            <option value={SHARED}>Shared with Everyone</option>
             <optgroup label="Other characters">
               {packs.filter((p) => p.id !== activeId).map((p) => <option key={p.id} value={p.id}>{p.displayName}</option>)}
             </optgroup>
@@ -322,6 +372,7 @@ export function Memory() {
               }}
             />
           </label>
+          <button className="st-btn" disabled={!connected} onClick={() => setImporting(true)}>Import…</button>
         </header>
 
         {picked.length > 0 && (
@@ -349,13 +400,15 @@ export function Memory() {
         ))}
       </div>
 
+      {importing && <ImportSheet onClose={() => setImporting(false)} onImport={importFacts} />}
+
       {confirm && (
         <div className="st-sheet-backdrop" onClick={() => setConfirm(null)}>
           <div className="st-sheet" role="alertdialog" aria-modal="true" aria-labelledby="mm-confirm-title" onClick={(e) => e.stopPropagation()}>
             <div className="st-sheet-icon"><IconTrash /></div>
             <h2 id="mm-confirm-title">{confirm.length === 1 ? "Delete this memory?" : `Delete ${confirm.length} memories?`}</h2>
             <p>
-              {allChars ? "Hikari" : who} will forget {confirm.length === 1 ? "it" : "them"} for good. This can't be undone.
+              {forgetter} will forget {confirm.length === 1 ? "it" : "them"} for good. This can't be undone.
             </p>
             {confirm.length === 1 && <p className="mm-quote">“{items.find((i) => i.id === confirm[0])?.text}”</p>}
             <div className="st-sheet-actions">
@@ -369,7 +422,7 @@ export function Memory() {
   );
 }
 
-function Row({ item, now, showKind, showWho, selected, anySelected, pending, editing, onToggle, onEdit, onCancel, onSave, onDelete }: {
+function Row({ item, now, showKind, showWho, selected, anySelected, pending, editing, onToggle, onEdit, onCancel, onSave, onDelete, keeper, onShare }: {
   item: MemoryItem;
   now: number;
   showKind: boolean;
@@ -383,6 +436,10 @@ function Row({ item, now, showKind, showWho, selected, anySelected, pending, edi
   onCancel: () => void;
   onSave: (text: string) => void;
   onDelete: () => void;
+  /** Who keeps the memory when it stops being shared. */
+  keeper: string;
+  /** Missing for what she says about herself: that is never shared. */
+  onShare?: () => void;
 }) {
   const [draft, setDraft] = useState(item.text);
   const field = useRef<HTMLTextAreaElement>(null);
@@ -446,6 +503,17 @@ function Row({ item, now, showKind, showWho, selected, anySelected, pending, edi
       </div>
       {!editing && (
         <div className="mm-actions">
+          {onShare && (
+            <button
+              className={`st-btn st-btn-plain st-icon-btn mm-share${item.namespace === SHARED ? " on" : ""}`}
+              aria-label={item.namespace === SHARED ? `Stop sharing, keep for ${keeper} only` : "Share with every character"}
+              title={item.namespace === SHARED ? `Keep for ${keeper} only` : "Share with every character"}
+              disabled={pending}
+              onClick={onShare}
+            >
+              <IconPeople />
+            </button>
+          )}
           <button className="st-btn st-btn-plain st-icon-btn" aria-label="Edit memory" title="Edit" onClick={startEdit}><IconPencil /></button>
           <button className="st-btn st-btn-plain st-icon-btn mm-del" aria-label="Delete memory" title="Delete" onClick={onDelete}><IconTrash /></button>
         </div>
